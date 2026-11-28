@@ -1,0 +1,1207 @@
+# -*- coding: utf-8 -*-
+"""Notebook Launcher v1.1.0 — unofficial Windows launcher for Jupyter Notebook.
+
+Started by "Notebook Launcher.exe" (pythonw.exe, no console window):
+  * small control window with its own taskbar icon (pin it to the taskbar):
+    server status, open / open folder / stop / settings
+  * re-uses a notebook server of this environment that is already running,
+    otherwise starts one hidden in the chosen start folder
+  * opens .ipynb files (drag & drop, Send to, double-click if associated)
+  * stops running servers (Start menu "停止 Notebook")
+  * one-click install of missing packages
+  * checks GitHub for a new release and updates itself (auto / ask / off)
+  * settings window (tkinter): environment, start folder, packages, updates,
+    .ipynb association, running servers
+
+Not affiliated with Project Jupyter.
+https://github.com/Yeep112/notebook-launcher  (MIT License)
+"""
+import configparser
+import datetime
+import importlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import urllib.parse
+import urllib.request
+import webbrowser
+import zipfile
+
+VERSION = "1.1.0"
+APP_NAME = "Notebook Launcher"
+APP_KEY = "NotebookLauncher"
+APP_ID = "Yeep.NotebookLauncher"     # same as the exe / Start-menu shortcut
+SECTION = "Launcher"
+REPO = "Yeep112/notebook-launcher"
+RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
+RELEASES_PAGE = f"https://github.com/{REPO}/releases"
+ASSET_NAME = "NotebookLauncher-windows.zip"
+EXE_NAME = "Notebook Launcher.exe"
+FILE_EXT = ".ipynb"
+FILE_PROGID = "Yeep.NotebookLauncher.ipynb"
+HERE = os.path.dirname(os.path.abspath(__file__))
+ICON = os.path.join(HERE, "notebook_launcher.ico")
+EXE = os.environ.get("LAUNCHER_EXE") or os.path.join(HERE, EXE_NAME)
+DEBUG = bool(os.environ.get("LAUNCHER_DEBUG"))
+IS_WINDOWS = os.name == "nt"
+MAX_LOG_BYTES = 1_000_000
+MAX_DOWNLOAD_BYTES = 50_000_000
+SERVER_START_TIMEOUT = 45          # seconds to wait for a new server
+CREATE_NO_WINDOW = 0x08000000
+CREATE_NEW_CONSOLE = 0x00000010
+
+REQUIRED = [("notebook", "notebook"), ("ipykernel", "ipykernel")]   # (import name, pip name)
+CLOSE_ACTIONS = [("ask", "每次詢問"),
+                 ("stop", "一併停止 Notebook 伺服器"),
+                 ("keep", "讓伺服器繼續在背景執行")]
+UPDATE_MODES = [("auto", "自動下載並安裝（建議）"),
+                ("ask", "有新版時先詢問"),
+                ("off", "不自動檢查")]
+
+
+# ================================================================ basics
+def data_dir():
+    for path in (os.environ.get("LAUNCHER_DATA_DIR"),
+                 os.path.join(os.environ.get("LOCALAPPDATA", ""), APP_KEY),
+                 HERE, tempfile.gettempdir()):
+        if not path:
+            continue
+        try:
+            os.makedirs(path, exist_ok=True)
+            return path
+        except OSError:
+            continue
+    return HERE
+
+
+DATA_DIR = data_dir()
+LOG_PATH = os.path.join(DATA_DIR, "launcher_error.log")
+SERVER_LOG_PATH = os.path.join(DATA_DIR, "notebook_server.log")
+SETTINGS_PATH = os.path.join(DATA_DIR, "settings.ini")
+CONTROL_PATH = os.path.join(DATA_DIR, "control_window.json")
+
+
+def norm(path):
+    return os.path.normcase(os.path.normpath(os.path.abspath(path)))
+
+
+def console_python():
+    exe = sys.executable
+    if os.path.basename(exe).lower() == "pythonw.exe":
+        candidate = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.exists(candidate):
+            return candidate
+    return exe
+
+
+def windowless_python():
+    exe = sys.executable
+    if IS_WINDOWS and os.path.basename(exe).lower() == "python.exe":
+        candidate = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        if os.path.exists(candidate):
+            return candidate
+    return exe
+
+
+# Windows message boxes (IDYES=6, IDNO=7, IDCANCEL=2)
+MB_ERROR, MB_QUESTION, MB_INFO = 0x10, 0x20, 0x40
+MB_YESNO, MB_YESNOCANCEL = 0x04, 0x03
+IDYES, IDNO, IDCANCEL = 6, 7, 2
+
+
+def message_box(text, flags):
+    try:
+        import ctypes
+        return ctypes.windll.user32.MessageBoxW(None, text, APP_NAME, flags | 0x10000 | 0x40000)
+    except Exception:
+        print(f"[{APP_NAME}] {text}", file=sys.stderr if sys.stderr else sys.__stdout__)
+        return None
+
+
+def show_message(text):
+    message_box(text, MB_ERROR)
+
+
+def show_info(text):
+    message_box(text, MB_INFO)
+
+
+def ask_yes_no(text):
+    return message_box(text, MB_QUESTION | MB_YESNO) == IDYES
+
+
+def ask_yes_no_cancel(text):
+    return message_box(text, MB_QUESTION | MB_YESNOCANCEL)
+
+
+# ================================================================ settings (shared with the exe)
+def _read_config():
+    config = configparser.ConfigParser(interpolation=None)
+    config.optionxform = str
+    for encoding in ("utf-16", "utf-8-sig", "mbcs"):
+        try:
+            with open(SETTINGS_PATH, encoding=encoding) as f:
+                config.read_file(f)
+            break
+        except (OSError, UnicodeError, LookupError, configparser.Error):
+            config = configparser.ConfigParser(interpolation=None)
+            config.optionxform = str
+    if not config.has_section(SECTION):
+        config.add_section(SECTION)
+    return config
+
+
+def read_settings():
+    return dict(_read_config()[SECTION])
+
+
+def write_setting(key, value):
+    config = _read_config()
+    config[SECTION][key] = str(value)
+    try:
+        with open(SETTINGS_PATH, "w", encoding="utf-16") as f:
+            config.write(f)
+    except OSError:
+        pass
+
+
+def start_folder():
+    folder = read_settings().get("StartFolder") or ""
+    if folder and os.path.isdir(folder):
+        return folder
+    return os.path.expanduser("~")
+
+
+# ================================================================ logging
+def write_log(text, path=None):
+    path = path or LOG_PATH
+    try:
+        if os.path.exists(path) and os.path.getsize(path) > MAX_LOG_BYTES:
+            os.replace(path, path + ".old")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(text)
+        return path
+    except OSError:
+        return None
+
+
+def log_text(kind, text):
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return write_log(f"\n===== {stamp}  {kind} =====\n{APP_NAME} {VERSION}, "
+                     f"Python {sys.version.split()[0]}\npython : {sys.executable}\n"
+                     f"args   : {sys.argv[1:]}\n{text}\n")
+
+
+def log_exception(kind, exc):
+    text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    if sys.stderr is not None:
+        print(text, file=sys.stderr)
+    return log_text(kind, text)
+
+
+def tail(path, lines=12):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return "".join(f.readlines()[-lines:]).strip()
+    except OSError:
+        return ""
+
+
+# ================================================================ packages
+def module_available(name):
+    importlib.invalidate_caches()
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def package_version(name):
+    try:
+        from importlib import metadata
+        return metadata.version(name)
+    except Exception:
+        return None
+
+
+def package_status():
+    return [(pip_name, module_available(module), package_version(pip_name))
+            for module, pip_name in REQUIRED]
+
+
+def pip_install(packages):
+    """pip install in a visible console window (progress + errors); waits."""
+    python = console_python()
+    inner = (f'"{python}" -m pip install {" ".join(packages)} || '
+             f'(echo. & echo Install failed - see the messages above. & pause)')
+    try:
+        if IS_WINDOWS:
+            subprocess.run(f'cmd.exe /c "{inner}"', creationflags=CREATE_NEW_CONSOLE)
+        else:
+            subprocess.run([python, "-m", "pip", "install", *packages])
+    except OSError as exc:
+        log_text("pip install failed to start", repr(exc))
+        return False
+    importlib.invalidate_caches()
+    return True
+
+
+def ensure_packages():
+    """Make sure notebook/ipykernel are installed; offer one-click install."""
+    missing = [pip_name for module, pip_name in REQUIRED if not module_available(module)]
+    if not missing:
+        return True
+    names = ", ".join(missing)
+    if not ask_yes_no(f"這個環境缺少：{names}\n\n環境：{sys.prefix}\n\n"
+                      f"要現在幫你安裝嗎？\n（會開一個視窗顯示安裝進度，需要網路，約 1～3 分鐘）"):
+        show_message(f"缺少 {names}，無法開啟 Notebook。\n\n可以打開「命令提示字元」輸入：\n"
+                     f"    \"{console_python()}\" -m pip install {' '.join(missing)}")
+        return False
+    pip_install(missing)
+    still = [pip_name for module, pip_name in REQUIRED if not module_available(module)]
+    if still:
+        show_message(f"{', '.join(still)} 沒有安裝成功，請查看安裝視窗中的錯誤訊息。")
+        return False
+    return True
+
+
+# ================================================================ notebook servers
+def process_exe(pid):
+    """Full path of the executable of a running process (None if unknown)."""
+    try:
+        if IS_WINDOWS:
+            import ctypes
+            from ctypes import wintypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, int(pid))   # QUERY_LIMITED_INFORMATION
+            if not handle:
+                return None
+            try:
+                size = wintypes.DWORD(1024)
+                buffer = ctypes.create_unicode_buffer(1024)
+                if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                    return buffer.value
+            finally:
+                kernel32.CloseHandle(handle)
+            return None
+        if not os.path.exists(f"/proc/{int(pid)}"):
+            return None
+        return os.path.realpath(f"/proc/{int(pid)}/exe")
+    except Exception:
+        return None
+
+
+def server_root(info):
+    return info.get("root_dir") or info.get("notebook_dir") or ""
+
+
+def server_alive(info, timeout=2):
+    url = info.get("url", "")
+    token = info.get("token", "")
+    try:
+        request = urllib.request.Request(f"{url}api/status", headers={
+            "Authorization": f"token {token}"} if token else {})
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
+def running_servers(this_env_only=True):
+    """Notebook servers that are alive (and belong to this Python environment)."""
+    found = {}
+    for module_name in ("jupyter_server.serverapp", "notebook.notebookapp"):
+        try:
+            module = importlib.import_module(module_name)
+            for info in module.list_running_servers():
+                if info.get("url"):
+                    found[info["url"]] = info
+        except Exception:
+            continue
+    servers = []
+    for info in found.values():
+        if this_env_only and not belongs_to_this_env(info):
+            continue
+        if server_alive(info):
+            servers.append(info)
+    return servers
+
+
+def env_prefixes():
+    """Folders whose python counts as "this environment" (venv: also its base Python)."""
+    prefixes = {norm(sys.prefix), norm(sys.base_prefix),
+                norm(os.path.dirname(os.path.realpath(sys.executable)))}
+    return {p for p in prefixes if p}
+
+
+def belongs_to_this_env(info):
+    exe = process_exe(info.get("pid", 0))
+    if not exe:
+        return True                          # cannot tell: assume yes
+    exe = norm(exe)
+    return any(exe == p or exe.startswith(p + os.sep) for p in env_prefixes())
+
+
+def server_url(info, path=None):
+    token = info.get("token", "")
+    query = f"?token={urllib.parse.quote(token)}" if token else ""
+    if path:
+        rel = path.replace("\\", "/")
+        return f"{info['url']}notebooks/{urllib.parse.quote(rel)}{query}"
+    return f"{info['url']}tree{query}"
+
+
+def path_inside(path, root):
+    try:
+        return os.path.commonpath([norm(path), norm(root)]) == norm(root)
+    except ValueError:                      # different drives
+        return False
+
+
+def open_in_browser(url):
+    webbrowser.open(url, new=2)
+
+
+def start_server(folder, file_name=None, wait=True):
+    """Start `python -m notebook` hidden in `folder`; it opens the browser itself."""
+    args = [windowless_python() if not DEBUG else console_python(), "-m", "notebook"]
+    args += extra_notebook_args()
+    if file_name:
+        args.append(file_name)
+    log = open(SERVER_LOG_PATH, "a", encoding="utf-8")
+    log.write(f"\n===== {datetime.datetime.now():%Y-%m-%d %H:%M:%S}  start in {folder} =====\n")
+    log.flush()
+    kwargs = {"cwd": folder, "stdin": subprocess.DEVNULL}
+    if not DEBUG:
+        kwargs.update(stdout=log, stderr=subprocess.STDOUT)
+        if IS_WINDOWS:
+            kwargs["creationflags"] = CREATE_NO_WINDOW
+    before = {info.get("url") for info in running_servers(this_env_only=False)}
+    process = subprocess.Popen(args, **kwargs)
+    if not wait:
+        return process
+    deadline = time.time() + SERVER_START_TIMEOUT
+    while time.time() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError("Notebook 伺服器啟動失敗。\n\n最後的訊息：\n"
+                               + (tail(SERVER_LOG_PATH) or "（沒有輸出）"))
+        for info in running_servers(this_env_only=False):
+            if info.get("url") not in before and (
+                    info.get("pid") == process.pid or norm(server_root(info)) == norm(folder)):
+                return process
+        time.sleep(0.5)
+    return process                           # slow start: keep it running anyway
+
+
+def extra_notebook_args():
+    """Advanced: extra Jupyter options, e.g. ExtraArgs=--port=8890 in settings.ini."""
+    import shlex
+    text = os.environ.get("LAUNCHER_NOTEBOOK_ARGS") or read_settings().get("ExtraArgs") or ""
+    try:
+        return shlex.split(text, posix=not IS_WINDOWS)
+    except ValueError:
+        return []
+
+
+def open_notebook(file_path=None):
+    servers = running_servers()
+    if file_path:
+        file_path = os.path.abspath(file_path)
+        if not os.path.exists(file_path):
+            show_message(f"找不到檔案：\n{file_path}")
+            return
+        for info in servers:
+            root = server_root(info)
+            if root and path_inside(file_path, root):
+                open_in_browser(server_url(info, os.path.relpath(file_path, root)))
+                return
+        start_server(os.path.dirname(file_path), os.path.basename(file_path))
+        return
+
+    folder = start_folder()
+    preferred = [s for s in servers if norm(server_root(s)) == norm(folder)] or servers
+    if preferred:
+        open_in_browser(server_url(preferred[0]))
+        return
+    start_server(folder)
+
+
+def open_folder(folder):
+    """Open Notebook showing `folder` (re-use a server whose root contains it)."""
+    for info in running_servers():
+        root = server_root(info)
+        if root and path_inside(folder, root):
+            rel = os.path.relpath(folder, root)
+            token = info.get("token", "")
+            query = f"?token={urllib.parse.quote(token)}" if token else ""
+            sub = "" if rel == "." else urllib.parse.quote(rel.replace("\\", "/"))
+            open_in_browser(f"{info['url']}tree/{sub}{query}")
+            return
+    start_server(folder)
+
+
+def stop_servers(confirm=True):
+    servers = running_servers()
+    if not servers:
+        show_info("目前沒有執行中的 Notebook。")
+        return 0
+    roots = "\n".join(f"• {server_root(s) or s.get('url')}" for s in servers)
+    if confirm and not ask_yes_no(f"要停止這些 Notebook 伺服器嗎？\n\n{roots}\n\n"
+                                  f"還沒儲存的筆記本變更可能會遺失。"):
+        return 0
+    stopped = 0
+    for info in servers:
+        try:
+            request = urllib.request.Request(f"{info['url']}api/shutdown", data=b"", method="POST",
+                                             headers={"Authorization": f"token {info.get('token', '')}"})
+            urllib.request.urlopen(request, timeout=5).close()
+            stopped += 1
+        except Exception as exc:
+            log_text("stop server failed", f"{info.get('url')}: {exc!r}")
+    if confirm:
+        show_info(f"已停止 {stopped} 個 Notebook 伺服器。")
+    return stopped
+
+
+# ================================================================ updates
+def parse_version(text):
+    numbers = [int(n) for n in re.findall(r"\d+", text or "")[:3]]
+    return tuple(numbers + [0] * (3 - len(numbers)))
+
+
+def is_trusted_download(url):
+    parts = urllib.parse.urlparse(url or "")
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and (host == "github.com" or host.endswith(".github.com")
+                                        or host.endswith(".githubusercontent.com"))
+
+
+def fetch_latest_release(timeout=8):
+    request = urllib.request.Request(RELEASES_API, headers={
+        "User-Agent": f"{APP_KEY}/{VERSION}", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        data = json.load(response)
+    assets = data.get("assets") or []
+    asset = next((a for a in assets if a.get("name") == ASSET_NAME), None) or next(
+        (a for a in assets if (a.get("name") or "").lower().endswith(".zip")
+         and "windows" in (a.get("name") or "").lower()), None)
+    tag = data.get("tag_name") or ""
+    return {"tag": tag, "version": parse_version(tag), "notes": (data.get("body") or "").strip(),
+            "url": asset.get("browser_download_url") if asset else None,
+            "page": data.get("html_url") or RELEASES_PAGE}
+
+
+def download(url, destination):
+    if not is_trusted_download(url):
+        raise ValueError(f"不安全的下載網址：{url}")
+    request = urllib.request.Request(url, headers={"User-Agent": f"{APP_KEY}/{VERSION}"})
+    total = 0
+    with urllib.request.urlopen(request, timeout=60) as response, open(destination, "wb") as f:
+        while True:
+            chunk = response.read(1 << 16)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_DOWNLOAD_BYTES:
+                raise ValueError("更新檔太大，已取消")
+            f.write(chunk)
+
+
+def apply_update(zip_path, target_dir=None):
+    """Replace program files with the release zip's; rename old ones to *.old
+    (the exe deletes them next start); roll everything back on failure."""
+    target_dir = target_dir or HERE
+    staging = tempfile.mkdtemp(prefix="nblauncher_update_")
+    replaced = []
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            names = [n for n in archive.namelist() if not n.endswith("/")]
+            exe_member = next((n for n in names
+                               if n.replace("\\", "/").split("/")[-1].lower() == EXE_NAME.lower()), None)
+            if not exe_member:
+                raise ValueError(f"更新檔裡沒有 {EXE_NAME}")
+            prefix = exe_member[:len(exe_member) - len(EXE_NAME)]
+            if prefix + "notebook_launcher.py" not in names:
+                raise ValueError("更新檔裡沒有 notebook_launcher.py")
+            for name in names:
+                rest = name[len(prefix):]
+                if not name.startswith(prefix) or not rest or "/" in rest or "\\" in rest \
+                        or rest in (".", ".."):
+                    continue
+                with archive.open(name) as src, open(os.path.join(staging, rest), "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+        stamp = int(time.time())
+        for name in sorted(os.listdir(staging)):
+            target = os.path.join(target_dir, name)
+            backup = None
+            if os.path.exists(target):
+                backup = f"{target}.{stamp}.old"
+                os.replace(target, backup)
+            replaced.append((target, backup))
+            shutil.copy2(os.path.join(staging, name), target)
+    except Exception:
+        for target, backup in reversed(replaced):
+            try:
+                if os.path.exists(target):
+                    os.remove(target)
+                if backup:
+                    os.replace(backup, target)
+            except OSError:
+                pass
+        raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return [os.path.basename(t) for t, _ in replaced]
+
+
+def short_notes(notes, limit=600):
+    notes = notes or "（沒有提供更新說明）"
+    return notes if len(notes) <= limit else notes[:limit] + " …"
+
+
+def open_page(url):
+    try:
+        if IS_WINDOWS:
+            os.startfile(url)
+        else:
+            webbrowser.open(url)
+    except Exception:
+        pass
+
+
+def do_update(info):
+    zip_path = os.path.join(tempfile.gettempdir(), f"NotebookLauncher-{info['tag'] or 'update'}.zip")
+    try:
+        download(info["url"], zip_path)
+        apply_update(zip_path)
+    except Exception as exc:
+        log_exception("update failed", exc)
+        if ask_yes_no(f"自動更新失敗：\n{exc}\n\n要打開下載頁面，手動下載 {info['tag']} 嗎？"):
+            open_page(info["page"])
+        return False
+    finally:
+        try:
+            os.remove(zip_path)
+        except OSError:
+            pass
+    write_setting("InstalledVersion", info["tag"])
+    show_info(f"{APP_NAME} 已更新到 {info['tag']}，下次開啟時生效。\n\n"
+              f"更新內容：\n{short_notes(info['notes'])}")
+    return True
+
+
+def handle_release(info, interactive, mode):
+    if not info or info["version"] <= parse_version(VERSION):
+        if interactive:
+            show_info(f"已經是最新版本（v{VERSION}）。")
+        return "up-to-date"
+    tag = info["tag"]
+    if not interactive and mode == "ask" and read_settings().get("SkipVersion") == tag:
+        return "skipped"
+    if not info["url"] or not is_trusted_download(info["url"]):
+        if interactive or mode == "ask":
+            if ask_yes_no(f"有新版本 {APP_NAME} {tag}（目前 v{VERSION}），\n"
+                          f"但沒有可自動安裝的檔案。\n\n要打開下載頁面嗎？"):
+                open_page(info["page"])
+        return "no-asset"
+    if mode == "auto" and not interactive:
+        return "updated" if do_update(info) else "failed"
+    answer = ask_yes_no_cancel(
+        f"有新版本 {APP_NAME} {tag}（目前 v{VERSION}）\n\n更新內容：\n{short_notes(info['notes'])}\n\n"
+        f"是：立即更新　　否：下次再說　　取消：略過這個版本")
+    if answer == IDYES:
+        return "updated" if do_update(info) else "failed"
+    if answer == IDCANCEL:
+        write_setting("SkipVersion", tag)
+        return "skipped"
+    return "later"
+
+
+def daily_update_check():
+    settings = read_settings()
+    mode = settings.get("UpdateMode", "auto")
+    if mode == "off":
+        return
+    today = datetime.date.today().isoformat()
+    if settings.get("LastUpdateCheck") == today:
+        return
+    try:
+        info = fetch_latest_release()
+    except Exception as exc:
+        log_text("update check skipped", repr(exc))
+        return
+    write_setting("LastUpdateCheck", today)
+    handle_release(info, interactive=False, mode=mode)
+
+
+# ================================================================ .ipynb association
+def association_state():
+    """'off', 'registered' (in Open-with list) or 'default'."""
+    import winreg
+    hkcu = winreg.HKEY_CURRENT_USER
+    try:
+        winreg.CloseKey(winreg.OpenKey(hkcu, rf"Software\Classes\{FILE_PROGID}"))
+    except OSError:
+        return "off"
+    try:
+        with winreg.OpenKey(hkcu, r"Software\Microsoft\Windows\CurrentVersion\Explorer"
+                                  rf"\FileExts\{FILE_EXT}\UserChoice") as key:
+            choice = winreg.QueryValueEx(key, "ProgId")[0]
+    except OSError:
+        choice = None
+    if choice:
+        return "default" if choice == FILE_PROGID else "registered"
+    try:
+        default = winreg.QueryValue(hkcu, rf"Software\Classes\{FILE_EXT}")
+    except OSError:
+        default = ""
+    return "default" if default == FILE_PROGID else "registered"
+
+
+def set_association(enable):
+    import winreg
+    hkcu = winreg.HKEY_CURRENT_USER
+    base = rf"Software\Classes\{FILE_PROGID}"
+    if enable:
+        for path, value in [(base, "Jupyter notebook"),
+                            (base + r"\DefaultIcon", f"{EXE},0"),
+                            (base + r"\shell\open\command", f'"{EXE}" "%1"')]:
+            with winreg.CreateKey(hkcu, path) as key:
+                winreg.SetValueEx(key, "", 0, winreg.REG_SZ, value)
+        with winreg.CreateKey(hkcu, rf"Software\Classes\{FILE_EXT}\OpenWithProgids") as key:
+            winreg.SetValueEx(key, FILE_PROGID, 0, winreg.REG_NONE, b"")
+        with winreg.CreateKey(hkcu, rf"Software\Classes\{FILE_EXT}") as key:
+            try:
+                current = winreg.QueryValueEx(key, "")[0]
+            except OSError:
+                current = ""
+            if not current:                     # never take over another program's default
+                winreg.SetValueEx(key, "", 0, winreg.REG_SZ, FILE_PROGID)
+    else:
+        for path in (base + r"\shell\open\command", base + r"\shell\open", base + r"\shell",
+                     base + r"\DefaultIcon", base):
+            try:
+                winreg.DeleteKey(hkcu, path)
+            except OSError:
+                pass
+        try:
+            with winreg.OpenKey(hkcu, rf"Software\Classes\{FILE_EXT}\OpenWithProgids", 0,
+                                winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, FILE_PROGID)
+        except OSError:
+            pass
+        try:
+            with winreg.OpenKey(hkcu, rf"Software\Classes\{FILE_EXT}", 0,
+                                winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+                if winreg.QueryValueEx(key, "")[0] == FILE_PROGID:
+                    winreg.DeleteValue(key, "")
+        except OSError:
+            pass
+    try:
+        import ctypes
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)   # SHCNE_ASSOCCHANGED
+    except Exception:
+        pass
+
+
+CONFIRM_STEPS = ("Windows 規定「預設開啟程式」必須由你自己確認一次：\n\n"
+                 "1. 在任何一個 .ipynb 檔上按右鍵 →「開啟檔案」→「選擇其他應用程式」\n"
+                 "2. 選「Notebook Launcher」（沒看到的話，按「更多應用程式」）\n"
+                 "3. 按「一律」（或勾選「一律使用此應用程式開啟 .ipynb 檔」）\n\n"
+                 "之後在檔案總管雙擊 .ipynb 就會用 Jupyter Notebook 開啟。")
+
+
+# ================================================================ taskbar identity
+def set_app_identity():
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    except Exception:
+        pass
+
+
+def tag_window(hwnd):
+    """Tell the taskbar this window belongs to Notebook Launcher: it shows our icon
+    and pinning it pins "Notebook Launcher.exe" instead of pythonw.exe."""
+    import ctypes
+    import uuid
+    from ctypes import POINTER, Structure, byref, c_ubyte, c_uint32, c_ulong, c_ushort, c_void_p, wintypes
+
+    class GUID(Structure):
+        _fields_ = [("Data1", c_uint32), ("Data2", c_ushort), ("Data3", c_ushort),
+                    ("Data4", c_ubyte * 8)]
+
+    class PROPERTYKEY(Structure):
+        _fields_ = [("fmtid", GUID), ("pid", c_uint32)]
+
+    class PROPVARIANT(Structure):        # VT_LPWSTR only; 24 bytes on x64
+        _fields_ = [("vt", c_ushort), ("r1", c_ushort), ("r2", c_ushort), ("r3", c_ushort),
+                    ("pwszVal", c_void_p), ("pad", c_void_p)]
+
+    def make_guid(text):
+        return GUID.from_buffer_copy(uuid.UUID(text).bytes_le)
+
+    appmodel = "9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"
+    values = []
+    if os.path.exists(EXE):
+        values += [(2, f'"{EXE}"'),          # RelaunchCommand
+                   (3, f"{EXE},0"),          # RelaunchIconResource
+                   (4, APP_NAME)]            # RelaunchDisplayNameResource
+    values.append((5, APP_ID))               # AppUserModel ID last
+
+    store = c_void_p()
+    hr = ctypes.windll.shell32.SHGetPropertyStoreForWindow(
+        wintypes.HWND(hwnd), byref(make_guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")),
+        byref(store))
+    if hr != 0 or not store:
+        return
+    vtable = ctypes.cast(ctypes.cast(store, POINTER(c_void_p))[0], POINTER(c_void_p))
+    set_value = ctypes.WINFUNCTYPE(ctypes.HRESULT, c_void_p, POINTER(PROPERTYKEY),
+                                   POINTER(PROPVARIANT))(vtable[6])
+    commit = ctypes.WINFUNCTYPE(ctypes.HRESULT, c_void_p)(vtable[7])
+    release = ctypes.WINFUNCTYPE(c_ulong, c_void_p)(vtable[2])
+    try:
+        for pid, text in values:
+            buffer = ctypes.create_unicode_buffer(text)
+            value = PROPVARIANT(vt=31, pwszVal=ctypes.cast(buffer, c_void_p))  # VT_LPWSTR
+            set_value(store, byref(PROPERTYKEY(make_guid(appmodel), pid)), byref(value))
+        commit(store)
+    finally:
+        release(store)
+
+
+# ================================================================ control window
+def control_window_running():
+    """(pid, hwnd) of an open control window, or None."""
+    try:
+        with open(CONTROL_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        pid, hwnd = int(data.get("pid", 0)), int(data.get("hwnd", 0))
+    except (OSError, ValueError, TypeError):
+        return None
+    if pid == os.getpid():
+        return None
+    exe = process_exe(pid)
+    if not exe or "python" not in os.path.basename(exe).lower():
+        return None
+    return pid, hwnd
+
+
+def bring_to_front(hwnd):
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)          # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
+def run_control_window():
+    import threading
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+
+    root = tk.Tk()
+    root.title(APP_NAME)
+    root.resizable(False, False)
+    try:
+        root.iconbitmap(default=ICON)
+    except Exception:
+        pass
+
+    def callback_error(exc_type, exc, tb):
+        exc.__traceback__ = tb
+        path = log_exception("control window error", exc)
+        show_message(f"發生錯誤：\n{exc_type.__name__}: {exc}\n\n完整錯誤記錄在：\n{path}")
+    root.report_callback_exception = callback_error
+
+    frame = ttk.Frame(root, padding=14)
+    frame.pack(fill="both", expand=True)
+    ttk.Label(frame, text=APP_NAME, font=("Segoe UI", 13, "bold")).pack(anchor="w")
+    status_var = tk.StringVar(value="檢查中…")
+    ttk.Label(frame, textvariable=status_var, wraplength=430, justify="left").pack(anchor="w", pady=(6, 10))
+
+    buttons = ttk.Frame(frame)
+    buttons.pack(anchor="w")
+    busy = {"value": False}
+
+    def run_busy(action):
+        """Run a slow action (starting a server) without freezing the window."""
+        if busy["value"]:
+            return
+        busy["value"] = True
+        status_var.set("處理中…")
+
+        def worker():
+            try:
+                action()
+            except Exception as exc:
+                path = log_exception("control window action error", exc)
+                show_message(f"{exc}\n\n完整錯誤記錄在：\n{path}")
+            finally:
+                busy["value"] = False
+
+        def wait_done():                      # poll from the Tk thread (Tk is not thread-safe)
+            if busy["value"]:
+                root.after(300, wait_done)
+            else:
+                refresh_status()
+        threading.Thread(target=worker, daemon=True).start()
+        root.after(300, wait_done)
+
+    def choose_folder():
+        folder = filedialog.askdirectory(initialdir=start_folder(), title="選擇要在 Notebook 開啟的資料夾",
+                                         parent=root)
+        if folder:
+            run_busy(lambda: open_folder(os.path.normpath(folder)))
+
+    def stop_now():
+        stop_servers(confirm=True)
+        refresh_status()
+
+    ttk.Button(buttons, text="開啟 Notebook", command=lambda: run_busy(open_notebook)).pack(side="left")
+    ttk.Button(buttons, text="開啟其他資料夾…", command=choose_folder).pack(side="left", padx=6)
+    ttk.Button(buttons, text="停止", command=stop_now).pack(side="left")
+    ttk.Button(buttons, text="設定", command=lambda: run_settings_window(parent=root)).pack(side="left", padx=6)
+
+    ttk.Label(frame, text="提示：在工作列的圖示按右鍵 →「釘選到工作列」，之後一鍵開啟。",
+              foreground="#666666").pack(anchor="w", pady=(12, 0))
+
+    def refresh_status():
+        if busy["value"]:
+            return
+        try:
+            servers = running_servers()
+        except Exception:
+            servers = []
+        if servers:
+            lines = [f"● 執行中：{server_root(s) or '?'}\n   {s.get('url')}" for s in servers]
+            status_var.set("\n".join(lines))
+        else:
+            status_var.set("○ 目前沒有執行中的 Notebook")
+
+    def periodic():
+        refresh_status()
+        root.after(5000, periodic)
+
+    def on_close():
+        servers = running_servers()
+        action = read_settings().get("CloseAction", "ask")
+        if servers and action == "ask":
+            answer = ask_yes_no_cancel("關閉 Notebook Launcher 時，要一併停止 Notebook 伺服器嗎？\n\n"
+                                       "是：停止伺服器並關閉（還沒儲存的變更可能遺失）\n"
+                                       "否：只關閉這個視窗，伺服器繼續在背景執行\n"
+                                       "取消：不關閉\n\n"
+                                       "（可以在「設定 → 控制視窗」改成不再詢問）")
+            if answer == IDCANCEL:
+                return
+            if answer == IDYES:
+                stop_servers(confirm=False)
+        elif servers and action == "stop":
+            stop_servers(confirm=False)
+        try:
+            os.remove(CONTROL_PATH)
+        except OSError:
+            pass
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", on_close)
+    root.update_idletasks()
+    hwnd = 0
+    if IS_WINDOWS:
+        try:
+            hwnd = int(root.wm_frame(), 16)
+            tag_window(hwnd)
+        except Exception as exc:
+            log_text("taskbar tagging failed", repr(exc))
+    try:
+        with open(CONTROL_PATH, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "hwnd": hwnd}, f)
+    except OSError:
+        pass
+
+    def update_check():
+        try:
+            daily_update_check()
+        except Exception as exc:
+            log_exception("update check error", exc)
+    threading.Thread(target=update_check, daemon=True).start()
+
+    periodic()
+    root.mainloop()
+
+
+# ================================================================ settings window (tkinter)
+def run_settings_window(parent=None):
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+
+    root = tk.Toplevel(parent) if parent is not None else tk.Tk()
+    root.title(f"{APP_NAME} 設定（v{VERSION}）")
+    root.minsize(560, 0)
+    try:
+        root.iconbitmap(ICON)
+    except Exception:
+        pass
+
+    if parent is None:
+        def callback_error(exc_type, exc, tb):
+            exc.__traceback__ = tb
+            path = log_exception("settings window error", exc)
+            show_message(f"發生錯誤：\n{exc_type.__name__}: {exc}\n\n完整錯誤記錄在：\n{path}")
+        root.report_callback_exception = callback_error
+    else:
+        root.transient(parent)
+
+    pad = {"padx": 10, "pady": 6}
+
+    def section(title):
+        frame = ttk.LabelFrame(root, text=title)
+        frame.pack(fill="x", **pad)
+        return frame
+
+    # --- environment
+    env_frame = section("Python / conda 環境")
+    env_var = tk.StringVar()
+    ttk.Label(env_frame, textvariable=env_var, wraplength=520, justify="left").pack(anchor="w", **pad)
+
+    def refresh_env():
+        chosen = read_settings().get("PythonEnv") or sys.prefix
+        note = "" if norm(chosen) == norm(sys.prefix) else "\n（已更換，下次開啟時生效）"
+        env_var.set(chosen + note)
+
+    def change_env():
+        if os.path.exists(EXE):
+            subprocess.run([EXE, "--choose-env"])
+            refresh_env()
+        else:
+            show_message(f"找不到 {EXE_NAME}，無法更換環境。")
+
+    ttk.Button(env_frame, text="更換環境…", command=change_env).pack(anchor="w", **pad)
+
+    # --- start folder
+    folder_frame = section("起始資料夾（Notebook 開啟時顯示的資料夾）")
+    folder_var = tk.StringVar()
+    ttk.Label(folder_frame, textvariable=folder_var, wraplength=520, justify="left").pack(anchor="w", **pad)
+
+    def refresh_folder():
+        folder_var.set(start_folder())
+
+    def choose_folder():
+        chosen = filedialog.askdirectory(initialdir=start_folder(), title="選擇起始資料夾", parent=root)
+        if chosen:
+            write_setting("StartFolder", os.path.normpath(chosen))
+            refresh_folder()
+
+    def reset_folder():
+        write_setting("StartFolder", "")
+        refresh_folder()
+
+    folder_buttons = ttk.Frame(folder_frame)
+    folder_buttons.pack(anchor="w", **pad)
+    ttk.Button(folder_buttons, text="選擇資料夾…", command=choose_folder).pack(side="left")
+    ttk.Button(folder_buttons, text="使用預設（使用者資料夾）", command=reset_folder).pack(side="left", padx=8)
+
+    # --- packages
+    pkg_frame = section("套件")
+    pkg_var = tk.StringVar()
+    ttk.Label(pkg_frame, textvariable=pkg_var, justify="left").pack(anchor="w", **pad)
+    pkg_button = ttk.Button(pkg_frame, text="安裝缺少的套件")
+    pkg_button.pack(anchor="w", **pad)
+
+    def refresh_packages():
+        status = package_status()
+        pkg_var.set("\n".join(f"{'✔' if ok else '✘'}  {name}  {version or ('已安裝' if ok else '未安裝')}"
+                              for name, ok, version in status))
+        pkg_button.state(["!disabled"] if any(not ok for _, ok, _ in status) else ["disabled"])
+
+    def install_missing():
+        missing = [name for name, ok, _ in package_status() if not ok]
+        if missing and ask_yes_no(f"要安裝這些套件嗎？\n\n{', '.join(missing)}\n\n環境：{sys.prefix}\n"
+                                  f"（會開一個視窗顯示安裝進度，需要網路）"):
+            pip_install(missing)
+            refresh_packages()
+
+    pkg_button.configure(command=install_missing)
+
+    # --- updates
+    upd_frame = section("更新")
+    ttk.Label(upd_frame, text=f"目前版本：v{VERSION}").pack(anchor="w", **pad)
+    upd_row = ttk.Frame(upd_frame)
+    upd_row.pack(anchor="w", **pad)
+    ttk.Label(upd_row, text="自動更新：").pack(side="left")
+    mode_box = ttk.Combobox(upd_row, state="readonly", width=24, values=[t for _, t in UPDATE_MODES])
+    current_mode = read_settings().get("UpdateMode", "auto")
+    mode_box.current(next((i for i, (m, _) in enumerate(UPDATE_MODES) if m == current_mode), 0))
+    mode_box.pack(side="left")
+
+    def mode_changed(_event=None):
+        write_setting("UpdateMode", UPDATE_MODES[mode_box.current()][0])
+
+    def check_now():
+        try:
+            info = fetch_latest_release()
+        except Exception as exc:
+            show_message(f"無法連線到 GitHub 檢查更新：\n{exc}")
+            return
+        write_setting("LastUpdateCheck", datetime.date.today().isoformat())
+        handle_release(info, interactive=True, mode=UPDATE_MODES[mode_box.current()][0])
+
+    mode_box.bind("<<ComboboxSelected>>", mode_changed)
+    ttk.Button(upd_row, text="立即檢查更新", command=check_now).pack(side="left", padx=8)
+
+    # --- file association
+    assoc_frame = section("檔案關聯")
+    assoc_var = tk.BooleanVar()
+    assoc_text = tk.StringVar()
+
+    def refresh_assoc():
+        try:
+            state = association_state()
+        except Exception:
+            state = "off"
+        assoc_var.set(state != "off")
+        assoc_text.set({"off": "目前：沒有關聯",
+                        "registered": "目前：已加入「開啟檔案」清單，但還不是預設程式（請照提示確認一次）",
+                        "default": "目前：雙擊 .ipynb 會用 Notebook Launcher 開啟"}[state])
+
+    def assoc_toggled():
+        enable = assoc_var.get()
+        try:
+            set_association(enable)
+        except Exception as exc:
+            show_message(f"無法設定檔案關聯：\n{exc}")
+        refresh_assoc()
+        if enable and assoc_var.get():
+            try:
+                if association_state() != "default":
+                    show_info(CONFIRM_STEPS)
+            except Exception:
+                pass
+
+    ttk.Checkbutton(assoc_frame, text="在檔案總管雙擊 .ipynb 檔時，用 Notebook Launcher 開啟",
+                    variable=assoc_var, command=assoc_toggled).pack(anchor="w", **pad)
+    ttk.Label(assoc_frame, textvariable=assoc_text, wraplength=520, justify="left").pack(anchor="w", **pad)
+
+    # --- running servers
+    srv_frame = section("執行中的 Notebook")
+    srv_var = tk.StringVar()
+    ttk.Label(srv_frame, textvariable=srv_var, wraplength=520, justify="left").pack(anchor="w", **pad)
+
+    def refresh_servers():
+        servers = running_servers()
+        srv_var.set("\n".join(f"• {server_root(s) or s.get('url')}  ({s.get('url')})" for s in servers)
+                    or "目前沒有執行中的 Notebook")
+
+    def stop_all():
+        stop_servers(confirm=True)
+        refresh_servers()
+
+    srv_buttons = ttk.Frame(srv_frame)
+    srv_buttons.pack(anchor="w", **pad)
+    ttk.Button(srv_buttons, text="停止全部", command=stop_all).pack(side="left")
+    ttk.Button(srv_buttons, text="重新整理", command=refresh_servers).pack(side="left", padx=8)
+
+    # --- control window + shortcuts
+    ctl_frame = section("控制視窗與捷徑")
+    ctl_row = ttk.Frame(ctl_frame)
+    ctl_row.pack(anchor="w", **pad)
+    ttk.Label(ctl_row, text="關閉控制視窗時：").pack(side="left")
+    close_box = ttk.Combobox(ctl_row, state="readonly", width=24, values=[t for _, t in CLOSE_ACTIONS])
+    current_close = read_settings().get("CloseAction", "ask")
+    close_box.current(next((i for i, (m, _) in enumerate(CLOSE_ACTIONS) if m == current_close), 0))
+    close_box.pack(side="left")
+    close_box.bind("<<ComboboxSelected>>",
+                   lambda _e=None: write_setting("CloseAction", CLOSE_ACTIONS[close_box.current()][0]))
+
+    def recreate_shortcuts():
+        if os.path.exists(EXE):
+            subprocess.run([EXE, "--install"])
+        else:
+            show_message(f"找不到 {EXE_NAME}，無法建立捷徑。")
+
+    ttk.Button(ctl_frame, text="重新建立捷徑（開始功能表、桌面、傳送到）",
+               command=recreate_shortcuts).pack(anchor="w", **pad)
+
+    ttk.Button(root, text="關閉", command=root.destroy).pack(anchor="e", padx=10, pady=10)
+
+    refresh_env()
+    refresh_folder()
+    refresh_packages()
+    refresh_assoc()
+    refresh_servers()
+    if parent is None:
+        root.mainloop()
+    else:
+        root.grab_set()
+        parent.wait_window(root)
+
+
+# ================================================================ main
+def parse_args(argv):
+    mode, file_path = "open", None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--launcher-settings":
+            mode = "settings"
+        elif arg == "--stop":
+            mode = "stop"
+        elif arg == "--open-file" and i + 1 < len(argv):
+            file_path = argv[i + 1]
+            i += 1
+        elif not arg.startswith("--") and file_path is None:
+            file_path = arg
+        i += 1
+    return mode, file_path
+
+
+def main(argv=None):
+    mode, file_path = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        if mode == "settings":
+            set_app_identity()
+            run_settings_window()
+            return 0
+        if mode == "stop":
+            stop_servers(confirm=True)
+            return 0
+        if not ensure_packages():
+            return 1
+        open_notebook(file_path)
+        existing = control_window_running()
+        if existing:
+            bring_to_front(existing[1])     # one control window is enough
+            return 0
+        if os.environ.get("LAUNCHER_NO_WINDOW"):
+            return 0
+        set_app_identity()
+        run_control_window()
+    except Exception as exc:          # noqa: BLE001 - always report
+        path = log_exception(f"{mode} error", exc)
+        show_message(f"{APP_NAME} 發生錯誤：\n\n{exc}\n\n完整錯誤記錄在：\n{path}\n"
+                     f"Notebook 伺服器訊息：\n{SERVER_LOG_PATH}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    code = 1
+    try:
+        code = main()
+    finally:
+        if DEBUG:
+            try:
+                input(f"\n[{APP_NAME}] 按 Enter 關閉這個視窗 ...")
+            except Exception:
+                pass
+    sys.exit(code)
