@@ -1,0 +1,17 @@
+# Personal data - never commit
+*.log
+*.log.old
+settings.ini
+.ipynb_checkpoints/
+
+# Build output (the exe is published on the Releases page)
+*.exe
+*.pdb
+*.obj
+*.res
+*.zip
+dist/
+
+# Python
+__pycache__/
+*.pyc

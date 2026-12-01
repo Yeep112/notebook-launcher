@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Notebook Launcher v1.1.0 — unofficial Windows launcher for Jupyter Notebook.
+"""Notebook Launcher v1.2.0 — unofficial launcher for Jupyter Notebook (Windows + macOS).
 
-Started by "Notebook Launcher.exe" (pythonw.exe, no console window):
+Started by "Notebook Launcher.exe" (Windows, pythonw.exe) or "Notebook Launcher.app" (macOS):
   * small control window with its own taskbar icon (pin it to the taskbar):
     server status, open / open folder / stop / settings
   * re-uses a notebook server of this environment that is already running,
@@ -34,7 +34,7 @@ import urllib.request
 import webbrowser
 import zipfile
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 APP_NAME = "Notebook Launcher"
 APP_KEY = "NotebookLauncher"
 APP_ID = "Yeep.NotebookLauncher"     # same as the exe / Start-menu shortcut
@@ -42,15 +42,19 @@ SECTION = "Launcher"
 REPO = "Yeep112/notebook-launcher"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases"
-ASSET_NAME = "NotebookLauncher-windows.zip"
+IS_WINDOWS = os.name == "nt"
+IS_MAC = sys.platform == "darwin"
+PLATFORM_TAG = "macos" if IS_MAC else "windows"
+ASSET_NAME = f"NotebookLauncher-{PLATFORM_TAG}.zip"
 EXE_NAME = "Notebook Launcher.exe"
+LAUNCHER_FILE = "notebook_launcher.py"
 FILE_EXT = ".ipynb"
 FILE_PROGID = "Yeep.NotebookLauncher.ipynb"
 HERE = os.path.dirname(os.path.abspath(__file__))
 ICON = os.path.join(HERE, "notebook_launcher.ico")
+# Windows: "Notebook Launcher.exe" next to this file; macOS: the .app's Contents/MacOS/NotebookLauncher
 EXE = os.environ.get("LAUNCHER_EXE") or os.path.join(HERE, EXE_NAME)
 DEBUG = bool(os.environ.get("LAUNCHER_DEBUG"))
-IS_WINDOWS = os.name == "nt"
 MAX_LOG_BYTES = 1_000_000
 MAX_DOWNLOAD_BYTES = 50_000_000
 SERVER_START_TIMEOUT = 45          # seconds to wait for a new server
@@ -68,9 +72,11 @@ UPDATE_MODES = [("auto", "自動下載並安裝（建議）"),
 
 # ================================================================ basics
 def data_dir():
-    for path in (os.environ.get("LAUNCHER_DATA_DIR"),
-                 os.path.join(os.environ.get("LOCALAPPDATA", ""), APP_KEY),
-                 HERE, tempfile.gettempdir()):
+    if IS_MAC:
+        default = os.path.expanduser(f"~/Library/Application Support/{APP_KEY}")
+    else:
+        default = os.path.join(os.environ.get("LOCALAPPDATA", ""), APP_KEY)
+    for path in (os.environ.get("LAUNCHER_DATA_DIR"), default, HERE, tempfile.gettempdir()):
         if not path:
             continue
         try:
@@ -93,6 +99,9 @@ def norm(path):
 
 
 def console_python():
+    if IS_MAC:          # we run through a link inside the .app; name the env's own python
+        candidate = os.path.join(sys.prefix, "bin", "python")
+        return candidate if os.path.exists(candidate) else sys.executable
     exe = sys.executable
     if os.path.basename(exe).lower() == "pythonw.exe":
         candidate = os.path.join(os.path.dirname(exe), "python.exe")
@@ -110,13 +119,48 @@ def windowless_python():
     return exe
 
 
-# Windows message boxes (IDYES=6, IDNO=7, IDCANCEL=2)
+# Native message boxes (Windows: MessageBoxW, macOS: osascript); IDYES=6, IDNO=7, IDCANCEL=2
 MB_ERROR, MB_QUESTION, MB_INFO = 0x10, 0x20, 0x40
 MB_YESNO, MB_YESNOCANCEL = 0x04, 0x03
 IDYES, IDNO, IDCANCEL = 6, 7, 2
 
 
+def mac_dialog(text, buttons, default, cancel=None, icon="note"):
+    """AppleScript dialog; returns the clicked button text, or None if cancelled.
+    The text is passed as an argument, so it never needs escaping."""
+    names = ", ".join(f'"{b}"' for b in buttons)
+    line = (f'display dialog (item 1 of argv) with title "{APP_NAME}" buttons {{{names}}} '
+            f'default button "{default}"')
+    if cancel:
+        line += f' cancel button "{cancel}"'
+    line += f" with icon {icon}"
+    args = ["/usr/bin/osascript", "-e", "on run argv", "-e", "activate", "-e", line,
+            "-e", "return button returned of result", "-e", "end run", text]
+    try:
+        result = subprocess.run(args, capture_output=True, text=True)
+    except OSError:
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def mac_notify(text):
+    try:
+        subprocess.run(["/usr/bin/osascript", "-e", "on run argv", "-e",
+                        f'display notification (item 1 of argv) with title "{APP_NAME}"',
+                        "-e", "end run", text], capture_output=True)
+    except OSError:
+        pass
+
+
 def message_box(text, flags):
+    if IS_MAC:
+        if flags & MB_YESNOCANCEL == MB_YESNOCANCEL:
+            answer = mac_dialog(text, ["取消", "否", "是"], "是", cancel="取消")
+            return {"是": IDYES, "否": IDNO}.get(answer, IDCANCEL)
+        if flags & MB_YESNO:
+            return IDYES if mac_dialog(text, ["否", "是"], "是") == "是" else IDNO
+        mac_dialog(text, ["好"], "好", icon="stop" if flags & MB_ERROR else "note")
+        return None
     try:
         import ctypes
         return ctypes.windll.user32.MessageBoxW(None, text, APP_NAME, flags | 0x10000 | 0x40000)
@@ -141,18 +185,32 @@ def ask_yes_no_cancel(text):
     return message_box(text, MB_QUESTION | MB_YESNOCANCEL)
 
 
-# ================================================================ settings (shared with the exe)
-def _read_config():
+# ================================================================ settings
+# Shared with the exe (Windows: Win32 profile API, UTF-16 + BOM) and with the .app launcher
+# script (macOS: UTF-8). key=value without spaces.
+def _new_config():
     config = configparser.ConfigParser(interpolation=None)
     config.optionxform = str
-    for encoding in ("utf-16", "utf-8-sig", "mbcs"):
-        try:
-            with open(SETTINGS_PATH, encoding=encoding) as f:
-                config.read_file(f)
-            break
-        except (OSError, UnicodeError, LookupError, configparser.Error):
-            config = configparser.ConfigParser(interpolation=None)
-            config.optionxform = str
+    return config
+
+
+def _read_config():
+    config = _new_config()
+    try:
+        with open(SETTINGS_PATH, "rb") as f:
+            raw = f.read()
+    except OSError:
+        raw = b""
+    if raw:
+        encodings = ["utf-16"] if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ["utf-8-sig"]
+        if IS_WINDOWS:
+            encodings.append("mbcs")
+        for encoding in encodings:
+            try:
+                config.read_string(raw.decode(encoding))
+                break
+            except (UnicodeError, LookupError, configparser.Error):
+                config = _new_config()
     if not config.has_section(SECTION):
         config.add_section(SECTION)
     return config
@@ -166,8 +224,8 @@ def write_setting(key, value):
     config = _read_config()
     config[SECTION][key] = str(value)
     try:
-        with open(SETTINGS_PATH, "w", encoding="utf-16") as f:
-            config.write(f)
+        with open(SETTINGS_PATH, "w", encoding="utf-16" if IS_WINDOWS else "utf-8") as f:
+            config.write(f, space_around_delimiters=False)
     except OSError:
         pass
 
@@ -236,8 +294,12 @@ def package_status():
             for module, pip_name in REQUIRED]
 
 
+PIP_LOG_PATH = os.path.join(DATA_DIR, "pip_install.log")
+
+
 def pip_install(packages):
-    """pip install in a visible console window (progress + errors); waits."""
+    """Windows: pip in a visible console window. macOS: in the background with a
+    notification; output goes to pip_install.log."""
     python = console_python()
     inner = (f'"{python}" -m pip install {" ".join(packages)} || '
              f'(echo. & echo Install failed - see the messages above. & pause)')
@@ -245,7 +307,16 @@ def pip_install(packages):
         if IS_WINDOWS:
             subprocess.run(f'cmd.exe /c "{inner}"', creationflags=CREATE_NEW_CONSOLE)
         else:
-            subprocess.run([python, "-m", "pip", "install", *packages])
+            if IS_MAC:
+                mac_notify(f"正在安裝 {', '.join(packages)}，完成後會通知你（約 1～3 分鐘）")
+            with open(PIP_LOG_PATH, "a", encoding="utf-8") as log:
+                log.write(f"\n===== {datetime.datetime.now():%Y-%m-%d %H:%M:%S}  pip install "
+                          f"{' '.join(packages)} =====\n")
+                log.flush()
+                result = subprocess.run([python, "-m", "pip", "install", *packages],
+                                        stdout=log, stderr=subprocess.STDOUT)
+            if result.returncode != 0:
+                show_message(f"安裝失敗，詳細訊息在：\n{PIP_LOG_PATH}")
     except OSError as exc:
         log_text("pip install failed to start", repr(exc))
         return False
@@ -259,15 +330,18 @@ def ensure_packages():
     if not missing:
         return True
     names = ", ".join(missing)
+    progress = "會開一個視窗顯示安裝進度" if IS_WINDOWS else "安裝完成會通知你"
     if not ask_yes_no(f"這個環境缺少：{names}\n\n環境：{sys.prefix}\n\n"
-                      f"要現在幫你安裝嗎？\n（會開一個視窗顯示安裝進度，需要網路，約 1～3 分鐘）"):
-        show_message(f"缺少 {names}，無法開啟 Notebook。\n\n可以打開「命令提示字元」輸入：\n"
+                      f"要現在幫你安裝嗎？\n（{progress}，需要網路，約 1～3 分鐘）"):
+        terminal = "命令提示字元" if IS_WINDOWS else "終端機"
+        show_message(f"缺少 {names}，無法開啟 Notebook。\n\n可以打開「{terminal}」輸入：\n"
                      f"    \"{console_python()}\" -m pip install {' '.join(missing)}")
         return False
     pip_install(missing)
     still = [pip_name for module, pip_name in REQUIRED if not module_available(module)]
     if still:
-        show_message(f"{', '.join(still)} 沒有安裝成功，請查看安裝視窗中的錯誤訊息。")
+        where = "請查看安裝視窗中的錯誤訊息" if IS_WINDOWS else f"詳細訊息在 {PIP_LOG_PATH}"
+        show_message(f"{', '.join(still)} 沒有安裝成功，{where}。")
         return False
     return True
 
@@ -291,6 +365,18 @@ def process_exe(pid):
             finally:
                 kernel32.CloseHandle(handle)
             return None
+        if IS_MAC:
+            import ctypes
+            try:                                    # libproc: full path of the executable
+                libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+                buffer = ctypes.create_string_buffer(4096)
+                if libproc.proc_pidpath(int(pid), buffer, 4096) > 0:
+                    return buffer.value.decode("utf-8", "replace")
+                return None
+            except OSError:
+                result = subprocess.run(["/bin/ps", "-o", "comm=", "-p", str(int(pid))],
+                                        capture_output=True, text=True)
+                return result.stdout.strip() or None
         if not os.path.exists(f"/proc/{int(pid)}"):
             return None
         return os.path.realpath(f"/proc/{int(pid)}/exe")
@@ -335,18 +421,20 @@ def running_servers(this_env_only=True):
 
 
 def env_prefixes():
-    """Folders whose python counts as "this environment" (venv: also its base Python)."""
+    """Folders whose python counts as "this environment" (venv: also its base Python;
+    macOS: also the .app folder holding the python link)."""
     prefixes = {norm(sys.prefix), norm(sys.base_prefix),
-                norm(os.path.dirname(os.path.realpath(sys.executable)))}
+                norm(os.path.dirname(os.path.realpath(sys.executable))),
+                norm(os.path.dirname(os.path.abspath(sys.executable)))}
     return {p for p in prefixes if p}
 
 
 def belongs_to_this_env(info):
     exe = process_exe(info.get("pid", 0))
-    if not exe:
+    if not exe or not os.path.isabs(exe):
         return True                          # cannot tell: assume yes
-    exe = norm(exe)
-    return any(exe == p or exe.startswith(p + os.sep) for p in env_prefixes())
+    paths = {norm(exe), norm(os.path.realpath(exe))}
+    return any(path == p or path.startswith(p + os.sep) for path in paths for p in env_prefixes())
 
 
 def server_url(info, path=None):
@@ -491,7 +579,7 @@ def fetch_latest_release(timeout=8):
     assets = data.get("assets") or []
     asset = next((a for a in assets if a.get("name") == ASSET_NAME), None) or next(
         (a for a in assets if (a.get("name") or "").lower().endswith(".zip")
-         and "windows" in (a.get("name") or "").lower()), None)
+         and PLATFORM_TAG in (a.get("name") or "").lower()), None)
     tag = data.get("tag_name") or ""
     return {"tag": tag, "version": parse_version(tag), "notes": (data.get("body") or "").strip(),
             "url": asset.get("browser_download_url") if asset else None,
@@ -514,9 +602,71 @@ def download(url, destination):
             f.write(chunk)
 
 
+def app_bundle_path():
+    """macOS: path of "Notebook Launcher.app" (None when not running from a bundle)."""
+    marker = ".app" + os.sep + "Contents" + os.sep
+    for path in (EXE, os.path.abspath(__file__)):
+        path = os.path.abspath(path)
+        index = path.find(marker)
+        if index >= 0:
+            return path[:index + 4]
+    return None
+
+
+def apply_update_mac(zip_path, bundle=None):
+    """macOS: replace the whole .app with the one in the release zip; the old bundle is
+    renamed first and restored if anything fails."""
+    bundle = bundle or app_bundle_path()
+    if not bundle:
+        raise ValueError("找不到 Notebook Launcher.app 的位置，請手動下載更新")
+    staging = tempfile.mkdtemp(prefix="nblauncher_update_")
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            names = archive.namelist()
+            top = next((n.split("/")[0] for n in names if n.split("/")[0].endswith(".app")), None)
+            if not top:
+                raise ValueError("更新檔裡沒有 .app")
+            if f"{top}/Contents/Resources/{LAUNCHER_FILE}" not in names:
+                raise ValueError(f"更新檔裡沒有 {LAUNCHER_FILE}")
+            for info in archive.infolist():
+                parts = info.filename.split("/")
+                if parts[0] != top or ".." in parts or info.filename.startswith("/"):
+                    continue
+                destination = os.path.join(staging, *parts)
+                if info.filename.endswith("/"):
+                    os.makedirs(destination, exist_ok=True)
+                    continue
+                if (info.external_attr >> 16) & 0o170000 == 0o120000:     # skip symlinks
+                    continue
+                os.makedirs(os.path.dirname(destination), exist_ok=True)
+                with archive.open(info) as src, open(destination, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                mode = (info.external_attr >> 16) & 0o777
+                if mode:
+                    os.chmod(destination, mode)
+        new_app = os.path.join(staging, top)
+        macos_dir = os.path.join(new_app, "Contents", "MacOS")
+        for name in os.listdir(macos_dir):
+            os.chmod(os.path.join(macos_dir, name), 0o755)
+        backup = f"{bundle}.{int(time.time())}.old"
+        os.replace(bundle, backup)
+        try:
+            shutil.move(new_app, bundle)
+        except Exception:
+            shutil.rmtree(bundle, ignore_errors=True)
+            os.replace(backup, bundle)
+            raise
+        shutil.rmtree(backup, ignore_errors=True)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return [os.path.basename(bundle)]
+
+
 def apply_update(zip_path, target_dir=None):
     """Replace program files with the release zip's; rename old ones to *.old
     (the exe deletes them next start); roll everything back on failure."""
+    if IS_MAC and target_dir is None:
+        return apply_update_mac(zip_path)
     target_dir = target_dir or HERE
     staging = tempfile.mkdtemp(prefix="nblauncher_update_")
     replaced = []
@@ -570,6 +720,8 @@ def open_page(url):
     try:
         if IS_WINDOWS:
             os.startfile(url)
+        elif IS_MAC:
+            subprocess.Popen(["/usr/bin/open", url])
         else:
             webbrowser.open(url)
     except Exception:
@@ -577,7 +729,8 @@ def open_page(url):
 
 
 def do_update(info):
-    zip_path = os.path.join(tempfile.gettempdir(), f"NotebookLauncher-{info['tag'] or 'update'}.zip")
+    zip_path = os.path.join(tempfile.gettempdir(),
+                            f"NotebookLauncher-{info['tag'] or 'update'}-{PLATFORM_TAG}.zip")
     try:
         download(info["url"], zip_path)
         apply_update(zip_path)
@@ -805,7 +958,10 @@ def bring_to_front(hwnd):
         pass
 
 
-def run_control_window():
+def run_control_window(initial_file=None, open_first=False):
+    """The small window with its own taskbar/Dock icon.
+    open_first: open Notebook right after the window appears (macOS flow; files
+    double-clicked in Finder arrive as an "open document" event instead)."""
     import threading
     import tkinter as tk
     from tkinter import filedialog, ttk
@@ -873,7 +1029,9 @@ def run_control_window():
     ttk.Button(buttons, text="停止", command=stop_now).pack(side="left")
     ttk.Button(buttons, text="設定", command=lambda: run_settings_window(parent=root)).pack(side="left", padx=6)
 
-    ttk.Label(frame, text="提示：在工作列的圖示按右鍵 →「釘選到工作列」，之後一鍵開啟。",
+    tip = ("提示：在 Dock 的圖示按右鍵 →「選項」→「保留在 Dock 中」，之後一鍵開啟。" if IS_MAC else
+           "提示：在工作列的圖示按右鍵 →「釘選到工作列」，之後一鍵開啟。")
+    ttk.Label(frame, text=tip,
               foreground="#666666").pack(anchor="w", pady=(12, 0))
 
     def refresh_status():
@@ -915,6 +1073,25 @@ def run_control_window():
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", on_close)
+
+    opened_document = {"value": False}
+    if IS_MAC:
+        def open_documents(*paths):          # Finder: double-click / drag onto the Dock icon
+            opened_document["value"] = True
+            for path in paths:
+                if str(path).lower().endswith(FILE_EXT):
+                    run_busy(lambda p=str(path): open_notebook(p))
+                elif os.path.isdir(str(path)):
+                    run_busy(lambda p=str(path): open_folder(p))
+
+        def reopen_application(*_):          # Dock icon clicked while running
+            root.deiconify()
+            root.lift()
+
+        root.createcommand("::tk::mac::OpenDocument", open_documents)
+        root.createcommand("::tk::mac::ReopenApplication", reopen_application)
+        root.createcommand("::tk::mac::Quit", on_close)
+        root.createcommand("tk::mac::ShowPreferences", lambda: run_settings_window(parent=root))
     root.update_idletasks()
     hwnd = 0
     if IS_WINDOWS:
@@ -935,6 +1112,12 @@ def run_control_window():
         except Exception as exc:
             log_exception("update check error", exc)
     threading.Thread(target=update_check, daemon=True).start()
+
+    if open_first:
+        def first_open():
+            if not opened_document["value"]:
+                run_busy(lambda: open_notebook(initial_file))
+        root.after(700, first_open)
 
     periodic()
     root.mainloop()
@@ -1059,8 +1242,15 @@ def run_settings_window(parent=None):
     mode_box.bind("<<ComboboxSelected>>", mode_changed)
     ttk.Button(upd_row, text="立即檢查更新", command=check_now).pack(side="left", padx=8)
 
-    # --- file association
-    assoc_frame = section("檔案關聯")
+    # --- file association (Windows) / Dock + Finder hints (macOS)
+    if IS_MAC:
+        mac_frame = section("Dock 與 Finder")
+        ttk.Label(mac_frame, wraplength=520, justify="left",
+                  text="固定在 Dock：在 Dock 的圖示按右鍵 →「選項」→「保留在 Dock 中」。\n"
+                       "開啟 .ipynb：把檔案拖到 Dock 圖示上，或在 Finder 對檔案按右鍵 →"
+                       "「打開檔案的應用程式」→ Notebook Launcher（可勾選「永遠以此打開」）。"
+                  ).pack(anchor="w", **pad)
+    assoc_frame = section("檔案關聯") if IS_WINDOWS else ttk.Frame(root)
     assoc_var = tk.BooleanVar()
     assoc_text = tk.StringVar()
 
@@ -1112,7 +1302,7 @@ def run_settings_window(parent=None):
     ttk.Button(srv_buttons, text="重新整理", command=refresh_servers).pack(side="left", padx=8)
 
     # --- control window + shortcuts
-    ctl_frame = section("控制視窗與捷徑")
+    ctl_frame = section("控制視窗與捷徑" if IS_WINDOWS else "控制視窗")
     ctl_row = ttk.Frame(ctl_frame)
     ctl_row.pack(anchor="w", **pad)
     ttk.Label(ctl_row, text="關閉控制視窗時：").pack(side="left")
@@ -1129,15 +1319,17 @@ def run_settings_window(parent=None):
         else:
             show_message(f"找不到 {EXE_NAME}，無法建立捷徑。")
 
-    ttk.Button(ctl_frame, text="重新建立捷徑（開始功能表、桌面、傳送到）",
-               command=recreate_shortcuts).pack(anchor="w", **pad)
+    if IS_WINDOWS:
+        ttk.Button(ctl_frame, text="重新建立捷徑（開始功能表、桌面、傳送到）",
+                   command=recreate_shortcuts).pack(anchor="w", **pad)
 
     ttk.Button(root, text="關閉", command=root.destroy).pack(anchor="e", padx=10, pady=10)
 
     refresh_env()
     refresh_folder()
     refresh_packages()
-    refresh_assoc()
+    if IS_WINDOWS:
+        refresh_assoc()
     refresh_servers()
     if parent is None:
         root.mainloop()
@@ -1177,6 +1369,9 @@ def main(argv=None):
             return 0
         if not ensure_packages():
             return 1
+        if IS_MAC:
+            run_control_window(initial_file=file_path, open_first=True)
+            return 0
         open_notebook(file_path)
         existing = control_window_running()
         if existing:

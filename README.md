@@ -1,6 +1,6 @@
-# Notebook Launcher — a desktop launcher for Jupyter Notebook (Windows)
+# Notebook Launcher — a desktop launcher for Jupyter Notebook (Windows + macOS)
 
-Opens **Jupyter Notebook** from a normal Windows app instead of a `.bat` file:
+Opens **Jupyter Notebook** from a normal Windows or macOS app instead of a `.bat` file:
 no console window, no `conda activate`, one icon in the Start menu and taskbar.
 
 > **Unofficial.** Not affiliated with or endorsed by Project Jupyter. Jupyter Notebook is not
@@ -25,10 +25,10 @@ no console window, no `conda activate`, one icon in the Start menu and taskbar.
 
 ## Requirements
 
-- Windows 10 / 11 (64-bit)
+- Windows 10 / 11 (64-bit), or macOS 10.13 or newer (Intel or Apple silicon)
 - A Python or conda environment (Jupyter Notebook can be installed by the launcher)
 
-## Install
+## Install (Windows)
 
 1. Download `NotebookLauncher-windows.zip` from [Releases](../../releases) and unzip it to a permanent folder.
 2. Double-click `Notebook Launcher.exe` (SmartScreen: *More info* → *Run anyway*; the exe is not code-signed).
@@ -58,9 +58,25 @@ Advanced: extra Jupyter options in `%LOCALAPPDATA%\NotebookLauncher\settings.ini
 Checked at most once a day against this repository's latest release (default: install automatically,
 effective next start). Only `https://github.com` downloads are accepted; a failed update is rolled back.
 
-**Publishing an update:** bump `APP_VERSION` in `src/notebook_launcher.c`, the version in
+**Publishing an update:** bump the version in `macos/Info.plist`, `APP_VERSION` in `src/notebook_launcher.c`, the version in
 `src/notebook_launcher.rc` and `VERSION` in `notebook_launcher.py`, commit, then publish a GitHub
 release with a higher tag (e.g. `v1.0.1`). GitHub Actions builds and attaches `NotebookLauncher-windows.zip`.
+
+## macOS
+
+1. Download `NotebookLauncher-macos.zip` from [Releases](../../releases), unzip, and drag
+   **Notebook Launcher.app** to *Applications*.
+2. The app is not notarized by Apple, so the first start is blocked: right-click → *Open* → *Open*
+   (macOS 15+: try once, then *System Settings → Privacy & Security → Open Anyway*).
+   If macOS says the app is "damaged": `xattr -dr com.apple.quarantine "/Applications/Notebook Launcher.app"`
+3. It finds a conda environment with Jupyter Notebook (prefers `qcodes`) or asks, and offers to install it.
+4. The control window appears and Notebook opens in your browser. **Keep in Dock:** right-click the
+   Dock icon → *Options* → *Keep in Dock*.
+5. Open `.ipynb` files by dropping them on the Dock icon or with Finder's *Open With → Notebook Launcher*.
+6. Quit with the control window or ⌘Q (asks whether to stop the server, configurable in Settings).
+7. Logs: `~/Library/Application Support/NotebookLauncher/`
+
+The `.app` is built from `macos/` with `python macos/make_app.py` (GitHub Actions does it for every release).
 
 ## Build from source
 
@@ -98,3 +114,8 @@ Jupyter Notebook 的 Windows 桌面啟動器（**非官方**，與 Project Jupyt
 - 關掉瀏覽器伺服器仍在背景：開始功能表「停止 Notebook」結束。
 - 設定：開始功能表「Notebook Launcher 設定」（環境、起始資料夾、套件、更新、檔案關聯、執行中的伺服器）。
 - 自動更新：每天最多檢查一次，預設自動安裝（下次開啟生效）。
+
+**Mac**
+- 下載 `NotebookLauncher-macos.zip`，解壓縮後把 Notebook Launcher.app 拖到「應用程式」。第一次打開：右鍵 →「打開」（macOS 15 以上到「系統設定 → 隱私權與安全性」按「強制打開」）。
+- 固定在 Dock：Dock 圖示按右鍵 →「選項」→「保留在 Dock 中」。
+- `.ipynb` 拖到 Dock 圖示上即可開啟；⌘Q 結束。
