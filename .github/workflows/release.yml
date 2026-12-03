@@ -1,4 +1,4 @@
-name: Build Notebook Launcher.exe
+name: Build Notebook Launcher (Windows + macOS)
 
 # Runs when a release is published on GitHub (or manually from the Actions tab).
 # Builds "Notebook Launcher.exe" from src/ and attaches NotebookLauncher-windows.zip to the release.
@@ -50,3 +50,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" NotebookLauncher-windows.zip --clobber
+
+  build-macos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the macOS app bundle
+        run: python macos/make_app.py dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NotebookLauncher-macos
+          path: dist/NotebookLauncher-macos.zip
+
+      - name: Attach to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/NotebookLauncher-macos.zip --clobber --repo "${{ github.repository }}"

@@ -1,14 +1,14 @@
-﻿Notebook Launcher v1.1.0 — Jupyter Notebook 桌面啟動器（非官方）
+﻿Notebook Launcher v1.2.1 — Jupyter Notebook 桌面啟動器（非官方）
 =================================================================
 https://github.com/Yeep112/notebook-launcher
 本程式與 Project Jupyter 無關，只是幫你開啟電腦上已安裝的 Jupyter Notebook。
 
 【需求】
-- Windows 10 / 11
+- Windows 10 / 11，或 macOS 10.13 以上
 - 一個 Python 或 conda 環境（例如 qcodes 環境）
   還沒有 Jupyter Notebook 也沒關係：會詢問並幫你安裝（notebook、ipykernel）。
 
-【安裝】
+【安裝（Windows）】
 1. 解壓縮，把「Notebook Launcher」資料夾放到固定位置（例如 D:\Tools\Notebook Launcher）。
 2. 雙擊「Notebook Launcher.exe」。
    - 第一次會被 Windows SmartScreen 擋：按「其他資訊」→「仍要執行」。
@@ -46,8 +46,26 @@ https://github.com/Yeep112/notebook-launcher
   launcher_error.log（啟動器）、notebook_server.log（Jupyter 伺服器訊息）
 - 雙擊 Notebook_debug.bat，可用黑色視窗看即時訊息。
 
+【移動資料夾】
+- 搬到新位置後開一次 Notebook Launcher.exe，開始功能表、桌面、工作列釘選的捷徑和圖示會自動更新。
+
 【移除】
 - 設定 → 應用程式 → Notebook Launcher → 解除安裝，再刪掉資料夾。
+
+【Mac 版】（NotebookLauncher-macos.zip）
+1. 解壓縮，把「Notebook Launcher.app」拖到「應用程式」資料夾。
+2. 第一次打開會被擋（沒有 Apple 公證）：
+   - 在 Notebook Launcher.app 按右鍵 →「打開」→「打開」；或
+   - macOS 15 以上：打開一次被擋後，到「系統設定 → 隱私權與安全性」最下方按「強制打開」。
+   - 若出現「已損毀，無法打開」：打開「終端機」輸入
+       xattr -dr "com.apple.quarantine" "/Applications/Notebook Launcher.app"
+3. 自動在這台 Mac 找有 Jupyter Notebook 的 conda 環境（有叫 qcodes 的優先）；
+   找不到時讓你選環境資料夾，沒有 Jupyter 會詢問並幫你安裝。
+4. 打開後出現控制視窗並在瀏覽器開啟 Notebook；Dock 有 Notebook Launcher 自己的圖示。
+5. 固定在 Dock：在 Dock 圖示按右鍵 →「選項」→「保留在 Dock 中」。
+6. 開啟 .ipynb：拖到 Dock 圖示上，或在 Finder 對檔案按右鍵 →「打開檔案的應用程式」→ Notebook Launcher。
+7. 結束：控制視窗的「停止」，或按 ⌘Q（會依設定詢問是否停止伺服器）。
+8. 紀錄檔：~/Library/Application Support/NotebookLauncher/
 
 【授權】
 - Notebook Launcher：MIT License（見 LICENSE）

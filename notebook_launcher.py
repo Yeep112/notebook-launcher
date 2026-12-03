@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Notebook Launcher v1.2.0 — unofficial launcher for Jupyter Notebook (Windows + macOS).
+"""Notebook Launcher v1.2.1 — unofficial launcher for Jupyter Notebook (Windows + macOS).
 
 Started by "Notebook Launcher.exe" (Windows, pythonw.exe) or "Notebook Launcher.app" (macOS):
   * small control window with its own taskbar icon (pin it to the taskbar):
@@ -34,7 +34,7 @@ import urllib.request
 import webbrowser
 import zipfile
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 APP_NAME = "Notebook Launcher"
 APP_KEY = "NotebookLauncher"
 APP_ID = "Yeep.NotebookLauncher"     # same as the exe / Start-menu shortcut
