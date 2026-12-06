@@ -58,9 +58,7 @@ Advanced: extra Jupyter options in `%LOCALAPPDATA%\NotebookLauncher\settings.ini
 Checked at most once a day against this repository's latest release (default: install automatically,
 effective next start). Only `https://github.com` downloads are accepted; a failed update is rolled back.
 
-**Publishing an update:** bump the version in `macos/Info.plist`, `APP_VERSION` in `src/notebook_launcher.c`, the version in
-`src/notebook_launcher.rc` and `VERSION` in `notebook_launcher.py`, commit, then publish a GitHub
-release with a higher tag (e.g. `v1.0.1`). GitHub Actions builds and attaches `NotebookLauncher-windows.zip`.
+**Publishing an update:** see [發佈與更新.md](發佈與更新.md). In short: set the version with `python tools/versions.py X.Y.Z`, add a `## vX.Y.Z` section to `CHANGELOG.md` and push to the `pending` branch. When the cloud tests (real Windows + Mac) pass, double-click `收更新.bat`: it moves `main` and pushes the tag `vX.Y.Z`, and GitHub Actions publishes the release with the tested `NotebookLauncher-windows.zip` and `NotebookLauncher-macos.zip`, which every installed copy picks up.
 
 ## macOS
 

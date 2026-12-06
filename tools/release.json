@@ -1,0 +1,72 @@
+{
+  "repo": "Yeep112/notebook-launcher",
+  "name": "Notebook Launcher",
+  "version_file": "notebook_launcher.py",
+  "data_dir_env": "LAUNCHER_DATA_DIR",
+  "exe": "Notebook Launcher.exe",
+  "package_folder": "Notebook Launcher",
+  "mac_app": "Notebook Launcher.app",
+  "mac_executable": "NotebookLauncher",
+  "checks": [
+    "test-windows",
+    "test-macos"
+  ],
+  "assets": [
+    "NotebookLauncher-windows.zip",
+    "NotebookLauncher-macos.zip"
+  ],
+  "version_spots": [
+    [
+      "notebook_launcher.py",
+      "^VERSION = \"(\\d+\\.\\d+\\.\\d+)\""
+    ],
+    [
+      "notebook_launcher.py",
+      "^\"\"\"Notebook\\ Launcher\\ v(\\d+\\.\\d+\\.\\d+)"
+    ],
+    [
+      "src/notebook_launcher.c",
+      "^#define APP_VERSION\\s+L\"(\\d+\\.\\d+\\.\\d+)\""
+    ],
+    [
+      "src/notebook_launcher.c",
+      "Notebook Launcher\\.exe\\s+v(\\d+\\.\\d+\\.\\d+)"
+    ],
+    [
+      "src/notebook_launcher.rc",
+      "^FILEVERSION (\\d+,\\d+,\\d+)"
+    ],
+    [
+      "src/notebook_launcher.rc",
+      "^PRODUCTVERSION (\\d+,\\d+,\\d+)"
+    ],
+    [
+      "src/notebook_launcher.rc",
+      "\"FileVersion\", \"(\\d+\\.\\d+\\.\\d+)\""
+    ],
+    [
+      "src/notebook_launcher.rc",
+      "\"ProductVersion\", \"(\\d+\\.\\d+\\.\\d+)\""
+    ],
+    [
+      "macos/Info.plist",
+      "CFBundleVersion</key><string>(\\d+\\.\\d+\\.\\d+)"
+    ],
+    [
+      "macos/Info.plist",
+      "CFBundleShortVersionString</key><string>(\\d+\\.\\d+\\.\\d+)"
+    ],
+    [
+      "macos/NotebookLauncher",
+      "^VERSION=\"(\\d+\\.\\d+\\.\\d+)\""
+    ],
+    [
+      "macos/NotebookLauncher",
+      "^\\#\\ Notebook\\ Launcher\\ v(\\d+\\.\\d+\\.\\d+) for macOS"
+    ],
+    [
+      "docs/使用說明.txt",
+      "Notebook\\ Launcher\\ v(\\d+\\.\\d+\\.\\d+) —"
+    ]
+  ]
+}
