@@ -7,6 +7,16 @@
 
 ---
 
+## 2026-12-07 Release 說明空白的 bug（版本號不變：v1.2.1）
+
+- **Release 說明是空的（inspectr-launcher v1.5.4 先遇到，同一套工具）**：`release.yml` 呼叫 `tools/versions.py --notes "$TAG"`，TAG 是 `v1.5.4`，
+  但 `notes()` 只認 `1.5.4`，所以印出空白，`gh release create --notes-file` 就發了空白說明的 Release。
+  12-06 建流程時就有，這是第一次推標籤發版才遇到。
+- `tools/versions.py`：`notes()` 去掉開頭的 `v`。`tests/test_versions.py`：`--notes v9.8.7`、`notes("v" + VERSION)` 也要讀得到。
+- `.github/workflows/release.yml`：說明是空的就 `exit 1`、不發佈；Release 已存在時，說明「只有空白或換行」也算空的，會補上。
+  `tests/test_files.py`：`test_the_release_never_publishes_empty_notes`。
+- notebook-launcher 還沒用新流程發過版，所以還沒有空白說明的 Release。
+
 ## 2026-12-07 加入 docs/worklog.md（版本號不變：v1.2.1）
 
 - 新增 `docs/worklog.md`（這份），規則和 Magic Tool 一樣；`CLAUDE.md`、`AGENTS.md` 固定規則第一條：
