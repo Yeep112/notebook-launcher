@@ -1,5 +1,5 @@
 #!/bin/bash
-# Notebook Launcher v1.2.1 for macOS - the executable inside Notebook Launcher.app/Contents/MacOS
+# Notebook Launcher v1.2.2 for macOS - the executable inside Notebook Launcher.app/Contents/MacOS
 # Finds a conda/Python environment that has notebook (automatically, or asks),
 # remembers it per Mac, and runs notebook_launcher.py with it.
 # Unofficial launcher. https://github.com/Yeep112/notebook-launcher  (MIT License)
@@ -14,7 +14,7 @@ LAUNCHER_PY="notebook_launcher.py"
 SETTINGS_FLAG="--launcher-settings"
 FILE_FLAG="--open-file"
 ENV_PREFIX="LAUNCHER"
-VERSION="1.2.1"
+VERSION="1.2.2"
 PREFERRED_ENV="qcodes"
 NL=$'\n'
 

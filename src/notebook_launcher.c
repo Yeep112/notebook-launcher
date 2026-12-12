@@ -1,5 +1,5 @@
 /*
- * Notebook Launcher.exe  v1.2.1
+ * Notebook Launcher.exe  v1.2.2
  * Unofficial Windows desktop launcher for Jupyter Notebook (not affiliated with Project Jupyter).
  * https://github.com/Yeep112/notebook-launcher   (MIT License)
  *
@@ -33,7 +33,7 @@
 #include <stdlib.h>
 
 #define APP_NAME      L"Notebook Launcher"
-#define APP_VERSION   L"1.2.1"
+#define APP_VERSION   L"1.2.2"
 #define APP_ID        L"Yeep.NotebookLauncher"
 #define APP_KEY       L"NotebookLauncher"          /* registry / settings folder name */
 #define APP_SECTION   L"Launcher"                  /* settings.ini section */

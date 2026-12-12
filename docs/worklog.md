@@ -7,6 +7,43 @@
 
 ---
 
+## 進行中
+
+開工時在這裡寫一行：誰（哪個對話／主題）、佔了哪個版本（同時推 `claim/<版本>` 分支）、正在改哪些檔案、開始時間；推上 `pending` 後移掉。
+
+（目前沒有）
+
+## 2026-12-12 v1.2.2 整合第 1 階段：「正在啟動」小視窗、控制視窗不卡、設定視窗可捲動、共用規則（主對話的整合任務）
+
+- 佔號：`claim/v1.2.2`（2026-12-12 11:56 UTC 開工，推上 pending 後刪掉）。
+- **「正在啟動」小視窗（Windows）**：以前點開後要等伺服器起來（最多 `SERVER_START_TIMEOUT` = 45 秒）控制視窗才出現，中間什麼都沒有。
+  `notebook_launcher.py` 新增 `start_splash()` / `stop_splash()` / `run_splash()` / `splash_command()`：另開一個子行程
+  `pythonw notebook_launcher.py --launcher-splash <秒數>` 顯示「正在啟動 Jupyter Notebook…」＋跑動的進度條。
+  子行程讀 stdin：主行程 `stop_splash()`（關掉 stdin）或主行程結束（pipe 斷掉）就關；超過 0.5 秒（`SPLASH_DELAY`）才出現，
+  伺服器已經在跑的快速開啟不會閃一下；最多 `SPLASH_LIFETIME`（75 秒）自己關。
+  `main()`：`open_notebook()` 前 `start_splash()`；控制視窗出現時 `root.after_idle(stop_splash)`；已經有控制視窗、出錯、結束時都 `stop_splash()`。
+  用子行程而不是同一行程的執行緒：主行程的啟動流程（`open_notebook`、訊息框）完全沒動，風險最小；inspectr-launcher 用同一套（plottr 的 import 不能搬到執行緒）。
+  只在 Windows（macOS 本來就先開控制視窗再開 Notebook）；`LAUNCHER_NO_WINDOW` / `LAUNCHER_NO_SPLASH` 時不開。
+- **控制視窗每 5 秒卡一下**：`refresh_status()` 在 Tk 主執行緒呼叫 `running_servers()`（每個伺服器最多等 2 秒）。
+  新增 `run_in_background(root, work, done)`：work 在背景執行緒跑，`root.after` 輪詢，done 在 Tk 主執行緒更新畫面（Tk 只能在主執行緒碰）；
+  同一時間只查一次（`status_check["running"]`）。`on_close()` 和設定視窗的「重新整理」還是同步查（使用者按了才查，沒列為這次的範圍）。
+- **設定視窗在 1366×768、125% 時「關閉」跑到螢幕外**：各區塊放進 Canvas + Scrollbar 的可捲動框，「關閉」那一列固定在最下面；
+  `fit_to_screen()`：高度不超過 `usable_screen_height()`（螢幕高 − 110，扣工作列和標題列），放得下就不顯示捲軸；
+  滑鼠滾輪（Windows / macOS 的 `<MouseWheel>`、X11 的 Button-4/5）可捲；視窗置中。`run_settings_window(on_ready=)` 給測試用。
+- **游標放最後（使用者 2026-12-11 規則）**：`put_cursor_at_end_on_click(root)` 用 `bind_class` 把 FocusIn 套到 Entry / TEntry / TCombobox /
+  Spinbox / TSpinbox / Text：`after_idle`（等 Tk 自己的點擊處理完）把游標移到最後、取消全選。控制視窗和獨立開的設定視窗都呼叫。
+  目前的視窗只有唯讀下拉選單，沒有可以打字的框；先裝好，以後加的輸入框自動適用。「展開／收起」：這個 launcher 沒有，略過。
+- `CLAUDE.md` / `AGENTS.md`：固定規則加「游標放最後」「展開／收起點整列」「測試暫存資料用完就刪」三條；加「好幾個對話同時更新」整節；測試段落加 GUI 測試說明。
+  這份 worklog 最上面加「## 進行中」。
+- `tests/conftest.py`：測試資料夾（`launcher_test_data_…`）整輪跑完刪掉（以前每跑一次留一個在暫存資料夾）。
+- 新增 `tests/test_gui.py`（11 個，真的 Tk 視窗，Linux 用 xvfb-run；沒有顯示器就略過）：游標放最後（Entry / ttk.Entry / Combobox / Spinbox / Text）、
+  已經在框裡可以移動游標、背景工作不卡視窗且結果回主執行緒、背景工作失敗、設定視窗在小螢幕可捲動且「關閉」在畫面內、大螢幕沒有捲軸、
+  小視窗出現與關閉、快速開啟不出現、超過時間自己關、`start_splash` / `stop_splash`。`tests/test_files.py`：共用規則寫在 CLAUDE.md、worklog 有「進行中」。
+- 截圖檢查（xvfb 1366×768、tk scaling 125%、1920×1200）：設定視窗可捲、「關閉」在底部；小視窗置中。
+- 版本號 1.2.2（`tools/versions.py`）、`CHANGELOG.md`、`docs/使用說明.txt`（多一行說明小視窗）、`docs/README.md`（架構、測試）。
+- 還沒做：沒有在真的 Windows 125% 縮放實機看過（雲端 Windows 測試會開真的 Tk 視窗跑 test_gui.py）；
+  `on_close()` 的伺服器查詢還是同步的；第 3 階段要把兩個 launcher 合併成 Yeep Hub，這次的 `run_in_background` / 小視窗做法兩邊一致，合併時直接共用。
+
 ## 2026-12-07 Release 說明空白的 bug（版本號不變：v1.2.1）
 
 - **Release 說明是空的（inspectr-launcher v1.5.4 先遇到，同一套工具）**：`release.yml` 呼叫 `tools/versions.py --notes "$TAG"`，TAG 是 `v1.5.4`，

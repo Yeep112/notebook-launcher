@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Notebook Launcher v1.2.1 — unofficial launcher for Jupyter Notebook (Windows + macOS).
+"""Notebook Launcher v1.2.2 — unofficial launcher for Jupyter Notebook (Windows + macOS).
 
 Started by "Notebook Launcher.exe" (Windows, pythonw.exe) or "Notebook Launcher.app" (macOS):
   * small control window with its own taskbar icon (pin it to the taskbar):
@@ -34,7 +34,7 @@ import urllib.request
 import webbrowser
 import zipfile
 
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 APP_NAME = "Notebook Launcher"
 APP_KEY = "NotebookLauncher"
 APP_ID = "Yeep.NotebookLauncher"     # same as the exe / Start-menu shortcut
@@ -930,6 +930,184 @@ def tag_window(hwnd):
         release(store)
 
 
+# ================================================================ startup window (Windows)
+# Starting a Notebook server takes a few seconds (up to SERVER_START_TIMEOUT) and the control
+# window only appears afterwards. Meanwhile a small "starting" window shows, from a separate
+# process so this one runs exactly as before. It appears only if the start takes longer than
+# SPLASH_DELAY, and closes when stop_splash() is called or this process ends (its stdin closes).
+SPLASH_ARG = "--launcher-splash"
+SPLASH_TEXT = "正在啟動 Jupyter Notebook…"
+SPLASH_DELAY = 0.5                  # seconds before the window appears
+SPLASH_LIFETIME = SERVER_START_TIMEOUT + 30
+_splash = None
+
+
+def splash_command(lifetime=SPLASH_LIFETIME):
+    return [windowless_python(), os.path.abspath(__file__), SPLASH_ARG, str(lifetime)]
+
+
+def start_splash(force=False):
+    """Show the "starting" window (Windows only, unless force)."""
+    global _splash
+    if _splash is not None:
+        return _splash
+    if not force and (not IS_WINDOWS or os.environ.get("LAUNCHER_NO_WINDOW")
+                      or os.environ.get("LAUNCHER_NO_SPLASH")):
+        return None
+    kwargs = {"stdin": subprocess.PIPE, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if IS_WINDOWS:
+        kwargs["creationflags"] = CREATE_NO_WINDOW
+    try:
+        _splash = subprocess.Popen(splash_command(), **kwargs)
+    except OSError as exc:
+        log_text("startup window failed", repr(exc))
+        _splash = None
+    return _splash
+
+
+def stop_splash():
+    """Close the "starting" window (no-op when there is none)."""
+    global _splash
+    process, _splash = _splash, None
+    if process is None:
+        return
+    try:
+        process.stdin.close()
+    except Exception:
+        pass
+    try:
+        process.wait(timeout=1.5)
+    except Exception:
+        try:
+            process.kill()
+        except Exception:
+            pass
+
+
+def run_splash(lifetime=SPLASH_LIFETIME):
+    """The "starting" window itself (child process): stays until stdin closes or `lifetime` s."""
+    import threading
+    done = threading.Event()
+
+    def watch_launcher():
+        try:
+            while os.read(0, 1024):
+                pass
+        except OSError:
+            pass
+        done.set()
+
+    threading.Thread(target=watch_launcher, daemon=True).start()
+    if done.wait(SPLASH_DELAY):
+        return 0                       # fast start: no window at all
+    import tkinter as tk
+    from tkinter import ttk
+    set_app_identity()
+    root = tk.Tk()
+    root.title(APP_NAME)
+    root.resizable(False, False)
+    try:
+        root.iconbitmap(default=ICON)
+    except Exception:
+        pass
+    frame = ttk.Frame(root, padding=18)
+    frame.pack(fill="both", expand=True)
+    ttk.Label(frame, text=SPLASH_TEXT, font=("Segoe UI", 11)).pack(anchor="w")
+    ttk.Label(frame, text="第一次開啟可能要等十幾秒，開好會換成控制視窗。",
+              foreground="#666666").pack(anchor="w", pady=(4, 10))
+    bar = ttk.Progressbar(frame, mode="indeterminate", length=300)
+    bar.pack(fill="x")
+    bar.start(15)
+    root.update_idletasks()
+    width, height = root.winfo_reqwidth(), root.winfo_reqheight()
+    root.geometry(f"+{max(0, (root.winfo_screenwidth() - width) // 2)}"
+                  f"+{max(0, (root.winfo_screenheight() - height) // 3)}")
+    if IS_WINDOWS:
+        try:
+            tag_window(int(root.wm_frame(), 16))
+        except Exception:
+            pass
+    deadline = time.time() + lifetime
+
+    def poll():
+        if done.is_set() or time.time() > deadline:
+            root.destroy()
+            return
+        root.after(100, poll)
+
+    root.after(100, poll)
+    root.after(50, lambda: print("shown", flush=True) if sys.stdout else None)
+    root.mainloop()
+    return 0
+
+
+# ================================================================ tkinter helpers
+def put_cursor_at_end_on_click(root):
+    """Every text box: clicking (or tabbing) into it puts the cursor after the last character
+    and selects nothing, so the text can be edited or added to right away (Yeep rule 2026-12-11).
+    bind_class: covers every Entry / Combobox / Spinbox / Text of this Tk, also ones made later."""
+    def entry_end(event):
+        widget = event.widget
+
+        def move():
+            try:
+                widget.selection_clear()
+                widget.icursor("end")
+                widget.xview_moveto(1.0)
+            except Exception:
+                pass
+        widget.after_idle(move)        # after Tk's own click handling placed the cursor
+
+    def text_end(event):
+        widget = event.widget
+
+        def move():
+            try:
+                widget.tag_remove("sel", "1.0", "end")
+                widget.mark_set("insert", "end-1c")
+                widget.see("insert")
+            except Exception:
+                pass
+        widget.after_idle(move)
+
+    for cls in ("Entry", "TEntry", "TCombobox", "Spinbox", "TSpinbox"):
+        root.bind_class(cls, "<FocusIn>", entry_end, add="+")
+    root.bind_class("Text", "<FocusIn>", text_end, add="+")
+
+
+def run_in_background(root, work, done, poll_ms=100):
+    """Run work() in a thread and hand its result to done(result) on the Tk thread
+    (Tk may only be touched from the thread that created it). work() raising gives done(None)."""
+    import threading
+    box = {}
+    finished = threading.Event()
+
+    def worker():
+        try:
+            box["result"] = work()
+        except Exception as exc:
+            log_exception("background work failed", exc)
+        finally:
+            finished.set()
+
+    def check():
+        if not finished.is_set():
+            try:
+                root.after(poll_ms, check)
+            except Exception:              # window closed meanwhile
+                pass
+            return
+        done(box.get("result"))
+
+    threading.Thread(target=worker, daemon=True).start()
+    root.after(poll_ms, check)
+
+
+def usable_screen_height(window):
+    """Screen height left for a window: minus the taskbar / menu bar and the title bar."""
+    return window.winfo_screenheight() - 110
+
+
 # ================================================================ control window
 def control_window_running():
     """(pid, hwnd) of an open control window, or None."""
@@ -973,6 +1151,7 @@ def run_control_window(initial_file=None, open_first=False):
         root.iconbitmap(default=ICON)
     except Exception:
         pass
+    put_cursor_at_end_on_click(root)
 
     def callback_error(exc_type, exc, tb):
         exc.__traceback__ = tb
@@ -1034,18 +1213,26 @@ def run_control_window(initial_file=None, open_first=False):
     ttk.Label(frame, text=tip,
               foreground="#666666").pack(anchor="w", pady=(12, 0))
 
+    status_check = {"running": False}
+
     def refresh_status():
-        if busy["value"]:
+        """Ask the servers in a background thread (each can take up to 2 s to answer, which
+        froze the window every 5 s); the answer is shown from the Tk thread."""
+        if busy["value"] or status_check["running"]:
             return
-        try:
-            servers = running_servers()
-        except Exception:
-            servers = []
-        if servers:
-            lines = [f"● 執行中：{server_root(s) or '?'}\n   {s.get('url')}" for s in servers]
-            status_var.set("\n".join(lines))
-        else:
-            status_var.set("○ 目前沒有執行中的 Notebook")
+        status_check["running"] = True
+
+        def show(servers):
+            status_check["running"] = False
+            if busy["value"]:
+                return
+            if servers:
+                lines = [f"● 執行中：{server_root(s) or '?'}\n   {s.get('url')}" for s in servers]
+                status_var.set("\n".join(lines))
+            else:
+                status_var.set("○ 目前沒有執行中的 Notebook")
+
+        run_in_background(root, running_servers, lambda servers: show(servers or []))
 
     def periodic():
         refresh_status()
@@ -1119,12 +1306,14 @@ def run_control_window(initial_file=None, open_first=False):
                 run_busy(lambda: open_notebook(initial_file))
         root.after(700, first_open)
 
+    root.after_idle(stop_splash)        # Windows: the "starting" window gives way to this one
     periodic()
     root.mainloop()
 
 
 # ================================================================ settings window (tkinter)
-def run_settings_window(parent=None):
+def run_settings_window(parent=None, on_ready=None):
+    """on_ready(window): called once the window is laid out (for the self-tests)."""
     import tkinter as tk
     from tkinter import filedialog, ttk
 
@@ -1135,6 +1324,8 @@ def run_settings_window(parent=None):
         root.iconbitmap(ICON)
     except Exception:
         pass
+    if parent is None:
+        put_cursor_at_end_on_click(root)
 
     if parent is None:
         def callback_error(exc_type, exc, tb):
@@ -1147,10 +1338,48 @@ def run_settings_window(parent=None):
 
     pad = {"padx": 10, "pady": 6}
 
+    # The sections scroll; the 關閉 row stays at the bottom. On a small screen (1366×768 at 125 %)
+    # the whole window used to be taller than the screen and 關閉 was out of reach.
+    bottom = ttk.Frame(root)
+    bottom.pack(side="bottom", fill="x")
+    ttk.Separator(root, orient="horizontal").pack(side="bottom", fill="x")
+    scroller = ttk.Frame(root)
+    scroller.pack(side="top", fill="both", expand=True)
+    canvas = tk.Canvas(scroller, highlightthickness=0, borderwidth=0)
+    scrollbar = ttk.Scrollbar(scroller, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=scrollbar.set)
+    canvas.pack(side="left", fill="both", expand=True)
+    body = ttk.Frame(canvas)
+    body_item = canvas.create_window((0, 0), window=body, anchor="nw")
+    body.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind("<Configure>", lambda e: canvas.itemconfigure(body_item, width=e.width))
+
+    def wheel(event):
+        if scrollbar.winfo_ismapped():
+            if getattr(event, "num", 0) in (4, 5):          # X11
+                step = -1 if event.num == 4 else 1
+            else:                                            # Windows: ±120 per notch; macOS: ±1
+                step = -int(event.delta / 120) if abs(event.delta) >= 120 else -int(event.delta)
+            canvas.yview_scroll(step, "units")
+    for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        root.bind(sequence, wheel, add="+")
+
     def section(title):
-        frame = ttk.LabelFrame(root, text=title)
+        frame = ttk.LabelFrame(body, text=title)
         frame.pack(fill="x", **pad)
         return frame
+
+    def fit_to_screen():
+        """As tall as the sections, but never taller than the screen; scroll bar only if needed."""
+        root.update_idletasks()
+        room = usable_screen_height(root) - bottom.winfo_reqheight() - 4
+        canvas.configure(width=body.winfo_reqwidth(), height=max(120, min(body.winfo_reqheight(), room)))
+        if body.winfo_reqheight() > room:
+            scrollbar.pack(side="right", fill="y", before=canvas)
+        root.update_idletasks()
+        top = max(0, (usable_screen_height(root) - root.winfo_reqheight()) // 2)
+        left = max(0, (root.winfo_screenwidth() - root.winfo_reqwidth()) // 2)
+        root.geometry(f"+{left}+{top}")
 
     # --- environment
     env_frame = section("Python / conda 環境")
@@ -1250,7 +1479,7 @@ def run_settings_window(parent=None):
                        "開啟 .ipynb：把檔案拖到 Dock 圖示上，或在 Finder 對檔案按右鍵 →"
                        "「打開檔案的應用程式」→ Notebook Launcher（可勾選「永遠以此打開」）。"
                   ).pack(anchor="w", **pad)
-    assoc_frame = section("檔案關聯") if IS_WINDOWS else ttk.Frame(root)
+    assoc_frame = section("檔案關聯") if IS_WINDOWS else ttk.Frame(body)
     assoc_var = tk.BooleanVar()
     assoc_text = tk.StringVar()
 
@@ -1323,7 +1552,7 @@ def run_settings_window(parent=None):
         ttk.Button(ctl_frame, text="重新建立捷徑（開始功能表、桌面、傳送到）",
                    command=recreate_shortcuts).pack(anchor="w", **pad)
 
-    ttk.Button(root, text="關閉", command=root.destroy).pack(anchor="e", padx=10, pady=10)
+    ttk.Button(bottom, text="關閉", command=root.destroy).pack(side="right", padx=10, pady=10)
 
     refresh_env()
     refresh_folder()
@@ -1331,6 +1560,9 @@ def run_settings_window(parent=None):
     if IS_WINDOWS:
         refresh_assoc()
     refresh_servers()
+    fit_to_screen()
+    if on_ready is not None:
+        root.after_idle(lambda: on_ready(root))
     if parent is None:
         root.mainloop()
     else:
@@ -1372,9 +1604,11 @@ def main(argv=None):
         if IS_MAC:
             run_control_window(initial_file=file_path, open_first=True)
             return 0
+        start_splash()                      # Windows: "starting" window until the control window
         open_notebook(file_path)
         existing = control_window_running()
         if existing:
+            stop_splash()
             bring_to_front(existing[1])     # one control window is enough
             return 0
         if os.environ.get("LAUNCHER_NO_WINDOW"):
@@ -1382,14 +1616,19 @@ def main(argv=None):
         set_app_identity()
         run_control_window()
     except Exception as exc:          # noqa: BLE001 - always report
+        stop_splash()
         path = log_exception(f"{mode} error", exc)
         show_message(f"{APP_NAME} 發生錯誤：\n\n{exc}\n\n完整錯誤記錄在：\n{path}\n"
                      f"Notebook 伺服器訊息：\n{SERVER_LOG_PATH}")
         return 1
+    finally:
+        stop_splash()
     return 0
 
 
 if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == SPLASH_ARG:          # the "starting" window
+        sys.exit(run_splash(float(sys.argv[2]) if len(sys.argv) > 2 else SPLASH_LIFETIME))
     code = 1
     try:
         code = main()

@@ -1,4 +1,4 @@
-﻿Notebook Launcher v1.2.1 — Jupyter Notebook 桌面啟動器（非官方）
+﻿Notebook Launcher v1.2.2 — Jupyter Notebook 桌面啟動器（非官方）
 =================================================================
 https://github.com/Yeep112/notebook-launcher
 本程式與 Project Jupyter 無關，只是幫你開啟電腦上已安裝的 Jupyter Notebook。
@@ -20,6 +20,7 @@ https://github.com/Yeep112/notebook-launcher
 - 點 Notebook Launcher：在瀏覽器打開 Notebook，不會有黑色視窗；
   同時出現一個小的「控制視窗」，工作列上有 Notebook Launcher 自己的圖示。
   已經有在執行的 Notebook 時，直接打開它，不會重複開伺服器。
+  第一次開要等幾秒時，會先出現「正在啟動 Jupyter Notebook…」小視窗，開好後換成控制視窗。
 - 釘選到工作列：控制視窗開著時，在工作列的 Notebook Launcher 圖示按右鍵 →「釘選到工作列」
   （注意：不要釘瀏覽器的圖示，那會釘成 Chrome / Edge）。
 - 控制視窗按鈕：開啟 Notebook／開啟其他資料夾…／停止／設定。

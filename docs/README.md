@@ -6,6 +6,7 @@
 ## 架構
 
 `Notebook Launcher.exe` 找到環境 → 像 `conda activate` 一樣設定 PATH → 用 `pythonw.exe` 執行 `notebook_launcher.py` → 沿用已在跑的伺服器，或在起始資料夾背景啟動一個，開瀏覽器和控制視窗。
+Windows 上啟動伺服器要等的那幾秒，`start_splash()` 另開一個子行程（`notebook_launcher.py --launcher-splash`）顯示「正在啟動…」小視窗：超過 0.5 秒才出現，主行程 `stop_splash()`（關掉它的 stdin）或主行程結束就關；控制視窗出現時（`root.after_idle(stop_splash)`）換掉它。主行程的啟動流程完全沒變。控制視窗每 5 秒查伺服器狀態在背景執行緒（`run_in_background()`），結果回 Tk 主執行緒更新畫面。
 
 | 部分 | 檔案 | 做什麼 |
 |---|---|---|
@@ -16,7 +17,7 @@
 | 收更新 | `收更新.bat`、`tools/receive_update.ps1` | 在使用者電腦上收下 `pending`：確認雲端測試、移動 main、需要時推 tag |
 | 雲端測試 | `.github/workflows/test.yml` | 推到 `pending` 時在 Windows（Python 3.12 與 3.9）和 Mac 上打包並跑全部測試 |
 | 發佈 | `.github/workflows/release.yml` | 收到版本 tag 時，用測過的 zip 建立 GitHub Release |
-| 測試 | `tests/` | pytest：版本號、自動更新、收更新的每一種情況、檔案格式 |
+| 測試 | `tests/` | pytest：版本號、自動更新、收更新的每一種情況、檔案格式；`tests/test_gui.py` 開真的 Tk 視窗（Linux 用 `xvfb-run -a`，沒有顯示器就略過） |
 
 ## 需要的環境
 
