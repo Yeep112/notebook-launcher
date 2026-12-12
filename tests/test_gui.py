@@ -10,27 +10,31 @@ import time
 import pytest
 
 
-def _tk_works():
+def _shared_root():
+    """One Tk for every test in this file: the Windows Python 3.9 on the cloud test machines
+    sometimes fails to load Tk's files when a process creates many Tk() one after another
+    (the launcher itself only ever makes one per process)."""
     try:
         import tkinter as tk
         root = tk.Tk()
-        root.destroy()
-        return True
+        root.geometry("200x60+10+10")
+        return root
     except Exception:
-        return False
+        return None
 
 
-pytestmark = pytest.mark.skipif(not _tk_works(), reason="Tk 沒有可用的顯示器（Linux 請用 xvfb-run）")
+ROOT = _shared_root()
+pytestmark = pytest.mark.skipif(ROOT is None, reason="Tk 沒有可用的顯示器（Linux 請用 xvfb-run）")
 
 
 @pytest.fixture
 def tk_root():
     import tkinter as tk
-    root = tk.Tk()
-    root.geometry("+20+20")
-    yield root
+    window = tk.Toplevel(ROOT)
+    window.geometry("+20+20")
+    yield window
     try:
-        root.destroy()
+        window.destroy()
     except Exception:
         pass
 
@@ -46,7 +50,7 @@ def _settle(root, seconds=0.3):
 def test_clicking_into_a_text_box_puts_the_cursor_at_the_end(launcher, tk_root):
     import tkinter as tk
     from tkinter import ttk
-    launcher.put_cursor_at_end_on_click(tk_root)
+    launcher.put_cursor_at_end_on_click(ROOT)
     boxes = [tk.Entry(tk_root), ttk.Entry(tk_root), ttk.Combobox(tk_root), tk.Spinbox(tk_root, from_=0, to=10)]
     for box in boxes:
         box.pack()
@@ -76,7 +80,7 @@ def test_clicking_into_a_text_box_puts_the_cursor_at_the_end(launcher, tk_root):
 
 def test_the_cursor_can_still_be_moved_after_clicking_in(launcher, tk_root):
     import tkinter as tk
-    launcher.put_cursor_at_end_on_click(tk_root)
+    launcher.put_cursor_at_end_on_click(ROOT)
     box = tk.Entry(tk_root)
     box.insert(0, "abcdef")
     box.pack()
@@ -153,7 +157,7 @@ def test_the_settings_window_fits_a_small_screen_and_scrolls(launcher, monkeypat
         finally:
             window.destroy()
 
-    launcher.run_settings_window(on_ready=check)
+    launcher.run_settings_window(parent=ROOT, on_ready=check)
     assert seen["close"] == 1
     assert seen["height"] <= 360 + 80, seen
     assert seen["close_inside"], seen
@@ -173,7 +177,7 @@ def test_the_settings_window_needs_no_scroll_bar_on_a_big_screen(launcher, monke
         finally:
             window.destroy()
 
-    launcher.run_settings_window(on_ready=check)
+    launcher.run_settings_window(parent=ROOT, on_ready=check)
     assert seen == {"scrollbar": False}
 
 
@@ -245,3 +249,4 @@ def _read_line(process, timeout):
     reader.start()
     reader.join(timeout)
     return box[0].decode().strip() if box else ""
+

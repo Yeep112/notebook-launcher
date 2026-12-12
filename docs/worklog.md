@@ -15,7 +15,8 @@
 
 ## 2026-12-12 v1.2.2 整合第 1 階段：「正在啟動」小視窗、控制視窗不卡、設定視窗可捲動、共用規則（主對話的整合任務）
 
-- 佔號：`claim/v1.2.2`（2026-12-12 11:56 UTC 開工，推上 pending 後刪掉）。
+- 佔號：`claim/v1.2.2`（2026-12-12 11:56 UTC 開工）。推上 pending 後要刪，但 Claude 的環境刪不了 GitHub 上的分支（`git push --delete` 和 API 都被擋），請使用者在 GitHub 的 Branches 頁刪掉 `claim/v1.2.2`；之後的對話看到它還在、而 pending／main 已經是 v1.2.2 以上，就當作沒人佔。
+- 第一次推上去雲端 `test-windows-py39` 有 1 個 GUI 測試失敗：Windows 的 Python 3.9 在同一個行程連續開好幾個 `tk.Tk()` 時，第 6 個讀不到 Tk 自己的檔案（`couldn't read file .../tk8.6/scrlbar.tcl`）。launcher 本身每個行程只開一個 Tk，只有測試會這樣；`tests/test_gui.py` 改成整個檔案共用一個 Tk（每個測試開自己的 Toplevel，設定視窗用 `parent=`），不是重跑碰運氣。
 - **「正在啟動」小視窗（Windows）**：以前點開後要等伺服器起來（最多 `SERVER_START_TIMEOUT` = 45 秒）控制視窗才出現，中間什麼都沒有。
   `notebook_launcher.py` 新增 `start_splash()` / `stop_splash()` / `run_splash()` / `splash_command()`：另開一個子行程
   `pythonw notebook_launcher.py --launcher-splash <秒數>` 顯示「正在啟動 Jupyter Notebook…」＋跑動的進度條。
