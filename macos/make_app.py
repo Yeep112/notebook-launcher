@@ -14,7 +14,8 @@ MACOS = ROOT / "macos"
 APP = "Notebook Launcher.app"
 EXECUTABLE = "NotebookLauncher"
 ZIP_NAME = "NotebookLauncher-macos.zip"
-RESOURCES = [ROOT / "notebook_launcher.py", ROOT / "notebook_launcher.ico", MACOS / "notebook_launcher.icns", ROOT / "LICENSE"]
+RESOURCES = [ROOT / "notebook_launcher.py", ROOT / "notebook_launcher.ico", MACOS / "notebook_launcher.icns", ROOT / "LICENSE", MACOS / "yeep.json"]
+# macos/yeep.json：放在 .app 的 Contents/Resources，Yeep Hub 選 .app 或它所在的資料夾都認得（路徑相對於 .app）
 EXTRAS = [ROOT / "docs" / "使用說明.txt", ROOT / "LICENSE"]       # next to the app in the zip
 
 

@@ -23,6 +23,7 @@
 - `tests/test_files.py::test_yeep_json_for_yeep_hub`：格式、路徑不能跑出去、版本號的 regex 讀得到、兩個 Copy-Item 都有、CI 上 zip 裡真的有。
 - CLAUDE.md／AGENTS.md 的「打包進 zip 的只有」加 `yeep.json`。
 - 這個 launcher 不寫即時數據（使用者只要 Tallomi、LowTempAnalysis、Magic Tool 寫）。Mac 的 .app 裡沒有放 yeep.json（Yeep Hub 在 Mac 找 `Notebook Launcher.app` 旁邊），之後要再加。
+- 追加（同一版、還沒收）：Mac 的 .app 也放 yeep.json：新檔 `macos/yeep.json`（launch = Contents/MacOS 的執行檔、version = Contents/Resources 的 .py，路徑相對於 .app），`macos/make_app.py` 的 RESOURCES 加它；Yeep Hub v0.9.0 的 `localapps` 會從 `X.app/Contents/Resources/yeep.json` 讀、把「裝在哪」換成 .app 所在的資料夾。測試 `test_mac_yeep_json_inside_app`（實際 build 一個 .app 檢查）、CI 的 Mac zip 也檢查。
 - 沒推 `claim/v1.2.3`：Claude 的環境刪不了 GitHub 上的分支，推了會留下一個要使用者手動刪的分支；同一個對話一次只做一個軟體，不會撞號。
 
 ## 2026-12-12 v1.2.2 整合第 1 階段：「正在啟動」小視窗、控制視窗不卡、設定視窗可捲動、共用規則（主對話的整合任務）
