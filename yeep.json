@@ -1,0 +1,17 @@
+{
+  "yeep": 1,
+  "id": "notebook",
+  "name": "Notebook Launcher",
+  "tagline": "Jupyter Notebook 的桌面啟動器（非官方）",
+  "color": "#f59e0b",
+  "group": "lab",
+  "repo": "Yeep112/notebook-launcher",
+  "launch": [
+    "Notebook Launcher.exe",
+    "Notebook Launcher.app"
+  ],
+  "version": {
+    "file": "notebook_launcher.py",
+    "regex": "^VERSION = \"([0-9.]+)\""
+  }
+}
