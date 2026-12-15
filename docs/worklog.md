@@ -13,6 +13,18 @@
 
 （目前沒有）
 
+## v1.3.0（2026-12-15，Yeep Hub 對話）— Yeep Hub 卡片的即時數據、「用 Notebook Launcher 打開（…）」｜狀態：已推 pending
+
+使用者 10:49 貼回 Yeep Hub 對話的改進清單第 2 項（「Magpie、Inspectr、Notebook Launcher 也寫即時數據…也能用「用 X 打開」互相帶資料」）。
+同一批：yeep-core 1.7.0、Yeep Hub v0.18.0（apps.json `accepts`：Notebook Launcher `notebook, sample`）、LowTempAnalysis v2.55.0、Magic Tool v0.65.0。
+
+- `notebook_launcher.py` 多一段「Yeep Hub：即時數據、軟體之間」：不用 yeep-core，照 Yeep Hub `docs/integration.md` 的檔案格式自己讀寫
+  （`yeep_dir`、`write_hub_status`、`yeep_announce`、`take_messages`、`find_recent`、`file_from_messages`；兩個 launcher 這一段一樣，改的時候兩邊一起改）。
+- 最近開過的檔記在這台電腦的資料夾（`recent_notebooks.json`，最多 15 個、只留還在的）；Yeep Hub 卡片只放檔名和 context（notebook、檔名開頭像樣品編號就放 sample），不放完整路徑。
+- 收件匣只收 open，名字只在最近開過的檔裡比對（notebook 同名優先，不然名字裡有那個樣品編號、最近開的那本），找不到就說一聲、照平常打開；不會拿訊息開任意路徑。拿走時記一筆 `_log.jsonl`（Yeep Hub「軟體間」的「已收到」）。
+- `main`：`ensure_packages` 之後 `file_from_messages`（這次沒指定檔案才用）；`open_notebook` 開檔時 `remember_file`＋`write_hub_status`；小視窗 root 的 `<FocusIn>`（2 秒最多一次）也收，開檔走 `run_busy`。
+- 測試：`tests/test_yeep.py`（測試時 LAUNCHER_DATA_DIR 指到暫存，沒設 Yeep 的環境變數也不碰真的 Yeep Hub）。
+
 ## 2026-12-15 v1.2.3 追加（Yeep Hub 對話）：用完的 claim 分支由 GitHub Actions 自動刪｜狀態：已推 pending
 
 使用者 00:10「除了 Tallomi 都加上去吧」：Claude 在雲端刪不了分支（代理擋，HTTP 403）。v1.2.3 還沒發佈，所以併進同一版（只加 CI，不改程式）。

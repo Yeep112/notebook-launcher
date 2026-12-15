@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Notebook Launcher v1.2.3 — unofficial launcher for Jupyter Notebook (Windows + macOS).
+"""Notebook Launcher v1.3.0 — unofficial launcher for Jupyter Notebook (Windows + macOS).
 
 Started by "Notebook Launcher.exe" (Windows, pythonw.exe) or "Notebook Launcher.app" (macOS):
   * small control window with its own taskbar icon (pin it to the taskbar):
@@ -34,7 +34,7 @@ import urllib.request
 import webbrowser
 import zipfile
 
-VERSION = "1.2.3"
+VERSION = "1.3.0"
 APP_NAME = "Notebook Launcher"
 APP_KEY = "NotebookLauncher"
 APP_ID = "Yeep.NotebookLauncher"     # same as the exe / Start-menu shortcut
@@ -505,6 +505,8 @@ def open_notebook(file_path=None):
         if not os.path.exists(file_path):
             show_message(f"找不到檔案：\n{file_path}")
             return
+        remember_file(file_path)             # Yeep Hub：最近開過的（帶資料打開只在這裡面找）、卡片上的最近打開（v1.3.0）
+        write_hub_status(file_path)
         for info in servers:
             root = server_root(info)
             if root and path_inside(file_path, root):
@@ -1261,6 +1263,21 @@ def run_control_window(initial_file=None, open_first=False):
 
     root.protocol("WM_DELETE_WINDOW", on_close)
 
+    inbox_seen = {"t": 0.0}
+
+    def check_inbox():                       # v1.3.0：視窗回到前面時看一次收件匣（2 秒最多一次，不輪詢）
+        now = time.time()
+        if now - inbox_seen["t"] < 2.0:
+            return
+        inbox_seen["t"] = now
+        hit, said = file_from_messages(now)
+        if hit:
+            run_busy(lambda p=hit: open_notebook(p))
+        if said:
+            status_var.set(said)
+
+    root.bind("<FocusIn>", lambda e: e.widget is root and check_inbox(), add="+")
+
     opened_document = {"value": False}
     if IS_MAC:
         def open_documents(*paths):          # Finder: double-click / drag onto the Dock icon
@@ -1570,6 +1587,189 @@ def run_settings_window(parent=None, on_ready=None):
         parent.wait_window(root)
 
 
+# ================================================================ Yeep Hub：即時數據、軟體之間（v1.3.0）
+# 格式見 Yeep112/YeepHub 的 docs/integration.md（「即時數據」「軟體之間」）。這個 launcher 不用 yeep-core，照同一個檔案格式自己讀寫：
+#   Yeep\status\notebook.json          Yeep Hub 卡片上的「最近打開」（只有檔名，沒有完整路徑）
+#   Yeep\inbox\notebook\*.json         別的軟體傳來的訊息（Yeep Hub「用 Notebook Launcher 打開（…）」）
+#   Yeep\inbox\_apps\notebook.json     認得第幾版的訊息格式（Yeep Hub 體檢比對）
+#   Yeep\inbox\_log.jsonl          拿走時記一筆，Yeep Hub「動態」→「軟體間」才看得到「已收到」
+# （Windows 在 %LOCALAPPDATA%，Mac 在 ~/Library/Application Support。）只收 open，而且訊息裡的名字只在自己最近開過的檔案裡比對，
+# 不會拿訊息去開任意路徑或執行什麼。任何錯誤都吞掉：不能讓 Notebook Launcher 開不起來。
+YEEP_ID = "notebook"
+YEEP_MSG_FORMAT = 1
+YEEP_EXPIRE_S = 7 * 86400
+YEEP_KINDS = ("open", "updated", "prefs", "note")
+YEEP_SAFE = re.compile(r"^[A-Za-z0-9_. -]{1,80}$")
+SAMPLE_IN_NAME = re.compile(r"^([A-Za-z]{1,3}\d{2,4})(?=[_\- .]|$)")   # 檔名開頭像樣品編號（P038_RT → P038）
+RECENT_NAME = "recent_notebooks.json"
+RECENT_MAX = 15
+ACCEPTS = ("notebook", "sample")                    # 和 Yeep Hub docs/apps.json 的 accepts 一樣
+
+
+def yeep_dir(kind):
+    """kind = "status" 或 "inbox"。測試（LAUNCHER_DATA_DIR）而且沒設 Yeep 的環境變數時放在資料夾裡面，不碰這台電腦真的 Yeep Hub。"""
+    status_env = os.environ.get("YEEPHUB_STATUS_DIR")
+    if kind == "inbox":
+        if os.environ.get("YEEP_MSG_DIR"):
+            return os.environ["YEEP_MSG_DIR"]
+        if status_env:
+            return os.path.join(status_env, "_yeepmsg")
+    elif status_env:
+        return status_env
+    if os.environ.get("LAUNCHER_DATA_DIR"):
+        return os.path.join(os.environ["LAUNCHER_DATA_DIR"], "Yeep", kind)
+    if IS_MAC:
+        base = os.path.expanduser("~/Library/Application Support/Yeep")
+    else:
+        base = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Yeep")
+    return os.path.join(base, kind)
+
+
+def _yeep_write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def yeep_safe(value):
+    """訊息、卡片裡的名字只能有字母、數字、底線、點、減號、空白（不能有 / \\ ..）。不合就 None。"""
+    v = str(value or "").strip()
+    return v if v and YEEP_SAFE.match(v) and ".." not in v else None
+
+
+def recent_files():
+    """最近開過的檔（完整路徑，新的在前，只留還在的）。只存在這台電腦的資料夾，不進 Yeep Hub。"""
+    try:
+        with open(os.path.join(DATA_DIR, RECENT_NAME), encoding="utf-8") as f:
+            items = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [p for p in items if isinstance(p, str) and os.path.isfile(p)][:RECENT_MAX] if isinstance(items, list) else []
+
+
+def remember_file(path):
+    try:
+        path = os.path.abspath(path)
+        items = [path] + [p for p in recent_files() if os.path.normcase(p) != os.path.normcase(path)]
+        _yeep_write(os.path.join(DATA_DIR, RECENT_NAME), items[:RECENT_MAX])
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def write_hub_status(path=None, now=None):
+    """Yeep Hub 卡片的即時數據：最近開的檔名＋context（notebook、樣品編號）。回傳寫好的路徑，沒寫回傳 None。"""
+    try:
+        now = time.time() if now is None else now
+        path = path or (recent_files() or [None])[0]
+        n = len(recent_files())
+        items = [{"label": "最近打開", "value": os.path.basename(path) if path else "—"},
+                 {"label": "最近開過", "value": f"{n} 個"}]
+        ctx, line = {}, ""
+        if path:
+            stem = os.path.splitext(os.path.basename(path))[0]
+            line = f"最近打開：{os.path.basename(path)}（{time.strftime('%m/%d %H:%M', time.localtime(now))}）"
+            if yeep_safe(stem):
+                ctx["notebook"] = stem
+            m = SAMPLE_IN_NAME.match(stem)
+            if m:
+                ctx["sample"] = m.group(1)
+        data = {"updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now)), "items": items, "line": line[:80]}
+        if ctx:
+            data["context"] = ctx
+        target = os.path.join(yeep_dir("status"), YEEP_ID + ".json")
+        _yeep_write(target, data)
+        return target
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def yeep_announce(now=None):
+    try:
+        target = os.path.join(yeep_dir("inbox"), "_apps", YEEP_ID + ".json")
+        _yeep_write(target, {"msg": YEEP_MSG_FORMAT, "version": VERSION, "t": time.time() if now is None else now})
+        return target
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def take_messages(now=None):
+    """拿走收件匣裡給這個軟體的訊息（拿了就刪，記一筆「已收到」）：[訊息…]，舊的在前；context 只留安全的名字。"""
+    now = time.time() if now is None else now
+    base = yeep_dir("inbox")
+    box = os.path.join(base, YEEP_ID)
+    out = []
+    try:
+        names = sorted(n for n in os.listdir(box) if n.endswith(".json"))
+    except OSError:
+        return out
+    for n in names:
+        p = os.path.join(box, n)
+        try:
+            with open(p, encoding="utf-8") as f:
+                m = json.load(f)
+            ok = isinstance(m, dict) and m.get("to") == YEEP_ID and m.get("kind") in YEEP_KINDS
+        except (OSError, ValueError):
+            ok, m = False, None
+        try:
+            os.remove(p)
+        except OSError:
+            continue                              # 刪不掉就不算拿到（下次再試，不會做兩次）
+        if not ok or now - float(m.get("t") or 0) > YEEP_EXPIRE_S:
+            continue
+        ctx = m.get("context") if isinstance(m.get("context"), dict) else {}
+        m["context"] = {k: yeep_safe(v) for k, v in ctx.items() if isinstance(k, str) and yeep_safe(v)}
+        out.append(m)
+        try:
+            os.makedirs(base, exist_ok=True)
+            with open(os.path.join(base, "_log.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps({"id": m.get("id"), "from": m.get("from"), "to": YEEP_ID, "kind": m["kind"], "t": now,
+                                    "event": "taken"}, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+    return out
+
+
+def find_recent(ctx):
+    """訊息說的那個檔：只在最近開過的裡面找。notebook 一樣（大小寫不分）優先；不然檔名裡有樣品編號的、最近的那個。"""
+    files = recent_files()
+    stem = lambda p: os.path.splitext(os.path.basename(p))[0].lower()      # noqa: E731
+    want = (ctx.get("notebook") or "").lower()
+    if want:
+        hit = next((p for p in files if stem(p) == want), None)
+        if hit:
+            return hit
+    sample = (ctx.get("sample") or "").lower() if "sample" in ACCEPTS else ""
+    if sample:
+        return next((p for p in files if sample in stem(p)), None)
+    return None
+
+
+def file_from_messages(now=None):
+    """收件匣裡「用 Notebook Launcher 打開（…）」→ (要開的檔, 要跟使用者說的話)。都沒有 → (None, "")。"""
+    try:
+        yeep_announce(now)
+        msgs = take_messages(now)
+    except Exception:  # noqa: BLE001
+        return None, ""
+    hit, said = None, ""
+    for m in msgs:
+        if m.get("kind") != "open" or not m["context"]:
+            continue
+        found = find_recent(m["context"])
+        who = {"yeephub": "Yeep Hub", "lowtempanalysis": "LowTempAnalysis", "magictool": "Magic Tool"}.get(
+            m.get("from"), m.get("from") or "別的軟體")
+        what = "、".join(str(v) for v in m["context"].values())
+        if found:
+            hit, said = found, f"{who}：打開 {os.path.basename(found)}"
+        else:
+            said = (f"{who} 要打開「{what}」，但 Notebook Launcher 最近開過的檔案裡沒有（只在 Notebook Launcher 自己開過的檔案裡找）。"
+                    "這次先照平常打開，用「開啟檔案」選一次之後就找得到了。")
+        log_text("Yeep Hub", said)
+    return hit, said
+
+
 # ================================================================ main
 def parse_args(argv):
     mode, file_path = "open", None
@@ -1601,6 +1801,11 @@ def main(argv=None):
             return 0
         if not ensure_packages():
             return 1
+        hit, said = file_from_messages()     # Yeep Hub「用 Notebook Launcher 打開（P038）」（v1.3.0）
+        if hit and not file_path:
+            file_path = hit
+        elif said and not file_path:
+            show_info(said)
         if IS_MAC:
             run_control_window(initial_file=file_path, open_first=True)
             return 0

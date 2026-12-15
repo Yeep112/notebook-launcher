@@ -3,6 +3,11 @@
 每一版改了什麼，最新的放最上面。發佈時（收更新.bat → GitHub Actions）最新一段會變成 GitHub Release 的說明，
 同事收到更新時看到的就是這段。格式：「## vX.Y.Z」標題，下面條列。
 
+## v1.3.0
+
+- Yeep Hub 的 Notebook Launcher 卡片多「最近打開」的 notebook 名稱（只有檔名）
+- Yeep Hub 可以「用 Notebook Launcher 打開（P038）」：例如在 LowTempAnalysis、Magic Tool 的卡片「⋯」選它，會打開你最近開過、名字裡有那個樣品編號的 notebook（或同名的）；找不到會說一聲。小視窗開著時切回來也會收
+
 ## v1.2.3
 
 - 收更新（開發者用）：多個 Claude 對話同時改時用來佔版本號的 claim 分支，推上 pending 之後由 GitHub 自動刪掉，不用再手動刪

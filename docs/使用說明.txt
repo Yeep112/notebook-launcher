@@ -1,4 +1,4 @@
-﻿Notebook Launcher v1.2.3 — Jupyter Notebook 桌面啟動器（非官方）
+﻿Notebook Launcher v1.3.0 — Jupyter Notebook 桌面啟動器（非官方）
 =================================================================
 https://github.com/Yeep112/notebook-launcher
 本程式與 Project Jupyter 無關，只是幫你開啟電腦上已安裝的 Jupyter Notebook。
