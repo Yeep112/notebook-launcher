@@ -18,6 +18,7 @@
 - 改了：`test.yml` 每個工作 `timeout-minutes: 20`、`release.yml` 15；測試加 `-o faulthandler_timeout=120`，停住兩分鐘就把停在哪一行印出來。`tests/test_files.py` 檢查每個工作都有上限。程式沒有改。
 - 推上 pending 後又停住一次，這次是 `test-windows`（run 52318371574），被 20 分鐘的上限結束；GitHub 逾時結束的工作不留紀錄，所以改成測試自己停兩分鐘就結束、印出停在哪一行（`faulthandler_exit_on_timeout`）。
 - **發佈時不重新測**：同一個 commit 在 pending 上已經全部通過、zip 也在，`release.yml` 就直接用那一份（新的 `tools/tested_run.py`，只認這個 repo 推到 pending、全部通過的那一次）；找不到才重新測。少一次停住的機會，收更新也少等約 5 分鐘。
+- `test_background_work_does_not_freeze_the_window` 數一秒內動了幾次，雲端 Mac 忙的時候只有 9 次（要 10 次）就沒過：改成看背景忙的那段時間視窗有沒有在動。
 - **還不知道是哪一個測試停住**：那次的紀錄什麼都沒印（pytest -q 一行 72 個才印）。實驗分支上 Windows、Mac 重複跑了約 80 輪都沒有停住，很少發生。下次再停住，紀錄裡就看得到。
 - v1.3.4 不補發：這一版收了，Release 直接從 v1.3.3 到 v1.3.5。
 

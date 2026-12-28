@@ -93,14 +93,16 @@ def test_the_cursor_can_still_be_moved_after_clicking_in(launcher, tk_root):
 
 # ---------------------------------------------------------------- background work
 def test_background_work_does_not_freeze_the_window(launcher, tk_root):
-    ticks, results = [], []
+    ticks, results, busy = [], [], []
 
     def tick():
         ticks.append(time.time())
         tk_root.after(50, tick)
 
     def slow():
+        busy.append(time.time())
         time.sleep(1.0)
+        busy.append(time.time())
         return ["server"]
 
     def done(result):
@@ -113,7 +115,8 @@ def test_background_work_does_not_freeze_the_window(launcher, tk_root):
         tk_root.update()
         time.sleep(0.01)
     assert results == [(["server"], True)]          # handed back on the Tk thread
-    assert len(ticks) >= 10                         # the window kept running meanwhile
+    during = [t for t in ticks if busy[0] < t < busy[1]]
+    assert len(during) >= 3                         # the window kept running meanwhile (a frozen one: 0; a busy cloud Mac managed 9 in all)
 
 
 def test_background_work_that_fails_hands_back_none(launcher, tk_root):
