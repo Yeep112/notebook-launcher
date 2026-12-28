@@ -18,7 +18,7 @@ ENV = dict(os.environ, YEEP_NO_GH_TOKEN="1", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMA
 
 
 def git(cwd, *args, check=True):
-    r = subprocess.run([GIT, *args], cwd=cwd, env=ENV, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    r = subprocess.run([GIT, *args], cwd=cwd, env=ENV, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     if check and r.returncode:
         raise AssertionError(f"git {' '.join(args)}: {r.stdout}{r.stderr}")
     return r.stdout.strip()
