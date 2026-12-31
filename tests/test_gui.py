@@ -184,6 +184,58 @@ def test_the_settings_window_needs_no_scroll_bar_on_a_big_screen(launcher, monke
     assert seen == {"scrollbar": False}
 
 
+def test_the_settings_window_works_with_the_keyboard_only(launcher, monkeypatch):
+    """Tab reaches every button, box and check box; what it reaches scrolls into view; Escape closes."""
+    monkeypatch.setattr(launcher, "running_servers", lambda this_env_only=True: [])
+    monkeypatch.setattr(launcher, "usable_screen_height", lambda window: 360)
+    seen = {}
+
+    def check(window):
+        try:
+            window.update()
+            want = {str(w) for w in _all_widgets(window)
+                    if w.winfo_class() in ("TButton", "TCombobox", "TEntry", "TCheckbutton")
+                    and w.winfo_viewable() and not w.instate(["disabled"])}
+            canvas = [w for w in _all_widgets(window) if w.winfo_class() == "Canvas"][0]
+            reached, hidden, widget = set(), [], window
+            for _ in range(80):
+                widget = widget.tk_focusNext()
+                if str(widget) in reached:
+                    break
+                reached.add(str(widget))
+                if str(widget).startswith(str(canvas) + "."):
+                    widget.event_generate("<FocusIn>")
+                    window.update()
+                    top = widget.winfo_rooty() - canvas.winfo_rooty()
+                    if top < 0 or top + widget.winfo_height() > canvas.winfo_height():
+                        hidden.append(str(widget))
+            seen["missed"], seen["hidden"] = want - reached, hidden
+            window.focus_force()
+            window.update()
+            window.event_generate("<Escape>")
+            seen["closed"] = not window.winfo_exists()
+        finally:
+            if window.winfo_exists():
+                window.destroy()
+
+    launcher.run_settings_window(parent=ROOT, on_ready=check)
+    assert seen == {"missed": set(), "hidden": [], "closed": True}
+
+
+def test_enter_presses_a_button(launcher, tk_root):
+    from tkinter import ttk
+    launcher.enter_presses_buttons(ROOT)
+    pressed = []
+    button = ttk.Button(tk_root, text="ok", command=lambda: pressed.append(1))
+    button.pack()
+    tk_root.update()
+    button.focus_force()
+    tk_root.update()
+    button.event_generate("<Return>")
+    tk_root.update()
+    assert pressed == [1]
+
+
 def _all_widgets(widget):
     for child in widget.winfo_children():
         yield child
@@ -253,3 +305,28 @@ def _read_line(process, timeout):
     reader.join(timeout)
     return box[0].decode().strip() if box else ""
 
+
+# ---------------------------------------------------------------- before giving it to other people
+def _contrast(a, b):
+    def lum(color):
+        parts = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        parts = [p / 12.92 if p <= 0.03928 else ((p + 0.055) / 1.055) ** 2.4 for p in parts]
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+    high, low = sorted((lum(a), lum(b)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def test_small_print_is_readable(launcher):
+    for background in ("#ffffff", "#f0f0f0", "#ececec", "#d9d9d9"):        # Windows, macOS, Linux windows
+        assert _contrast(launcher.SMALL_TEXT, background) >= 4.5, background
+
+
+def test_the_privacy_page_names_every_site_the_launcher_contacts(launcher):
+    import pathlib
+    import re
+    root = pathlib.Path(launcher.__file__).resolve().parent
+    page = (root / "docs" / "隱私.md").read_text(encoding="utf-8")
+    source = pathlib.Path(launcher.__file__).read_text(encoding="utf-8")
+    for host in set(re.findall(r"https?://([A-Za-z0-9.-]+\.[a-z]{2,})", source)):
+        assert host in page, f"{host} is not in docs/隱私.md"
+    assert os.path.basename(launcher.DATA_DIR) and "怎麼全部刪掉" in page

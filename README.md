@@ -23,6 +23,8 @@ no console window, no `conda activate`, one icon in the Start menu and taskbar.
 - Settings window: environment, start folder, packages, updates, file association, running servers
 - Logs: `%LOCALAPPDATA%\NotebookLauncher\launcher_error.log` and `notebook_server.log`
 
+**Privacy:** no account, no statistics; it only contacts GitHub (updates) and the package index when you agree to install something. What is stored, and how to delete everything: [docs/隱私.md](docs/隱私.md) (Traditional Chinese).
+
 ## Requirements
 
 - Windows 10 / 11 (64-bit), or macOS 10.13 or newer (Intel or Apple silicon)
@@ -112,6 +114,7 @@ Jupyter Notebook 的 Windows 桌面啟動器（**非官方**，與 Project Jupyt
 - 關掉瀏覽器伺服器仍在背景：開始功能表「停止 Notebook」結束。
 - 設定：開始功能表「Notebook Launcher 設定」（環境、起始資料夾、套件、更新、檔案關聯、執行中的伺服器）。
 - 自動更新：每天最多檢查一次，預設自動安裝（下次開啟生效）。
+- 會連到哪裡、怎麼全部刪掉：[誰看得到你的資料](docs/隱私.md)。
 
 **Mac**
 - 下載 `NotebookLauncher-macos.zip`，解壓縮後把 Notebook Launcher.app 拖到「應用程式」。第一次打開：右鍵 →「打開」（macOS 15 以上到「系統設定 → 隱私權與安全性」按「強制打開」）。

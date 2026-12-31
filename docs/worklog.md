@@ -9,11 +9,17 @@
 
 ## 進行中
 
-- **`claude/rules` 分支，等下一版合進來一起收**（2026-12-29，Yeep Hub 對話；使用者 20:03 同意）：`.github/claim_cleanup.py` 多清 `claude/*`（內容全部在 main、14 天沒動、不是 `claude/rules` 才刪；有沒發佈過的就留著）。和 yeep-core 1.18.0 同一份，只動 `.github/`，程式沒有改。
-
 開工時在這裡寫一行：誰（哪個對話／主題）、佔了哪個版本（同時推 `claim/<版本>` 分支）、正在改哪些檔案、開始時間；推上 `pending` 後移掉。
 
 （目前沒有）
+
+## v1.4.0（2026-12-31，Yeep Hub 對話）— 給別人用之前的 20 件事，剩下的三件補完｜狀態：已推 pending
+
+使用者 2026-12-31 13:44「好 把沒有完成的都做完」。
+- `docs/隱私.md`、README（中英文）；`SMALL_TEXT`、`enter_presses_buttons`、`scroll_to`、設定視窗的 Esc；`tests/test_gui.py` 四個新測試。
+- 解除安裝不會刪 `%LOCALAPPDATA%\NotebookLauncher` 的紀錄。沒有改行為，寫在說明裡。
+- `claude/rules` 上等著的一起合進來：
+  - **`claude/rules` 分支，等下一版合進來一起收**（2026-12-29，Yeep Hub 對話；使用者 20:03 同意）：`.github/claim_cleanup.py` 多清 `claude/*`（內容全部在 main、14 天沒動、不是 `claude/rules` 才刪；有沒發佈過的就留著）。和 yeep-core 1.18.0 同一份，只動 `.github/`，程式沒有改。
 
 ## v1.3.5（2026-12-28，Yeep Hub 對話）— 雲端工作加時間上限，停住了會自己結束｜狀態：已推 pending
 - 看到的：使用者 12-28 01:30 收了 v1.3.4，main 和標籤都推上去了，但是 Release 一直沒有出現（網站還是 v1.3.3）。發佈那一次（run 52143538586）的 `test-macos` 從 01:15 停到 07:16，被 GitHub 的六小時上限取消，`publish` 就沒有跑。同一個 commit 在 pending 上那次的 Mac 測試 94 秒就過了。

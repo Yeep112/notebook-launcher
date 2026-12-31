@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Notebook Launcher v1.3.5 — unofficial launcher for Jupyter Notebook (Windows + macOS).
+"""Notebook Launcher v1.4.0 — unofficial launcher for Jupyter Notebook (Windows + macOS).
 
 Started by "Notebook Launcher.exe" (Windows, pythonw.exe) or "Notebook Launcher.app" (macOS):
   * small control window with its own taskbar icon (pin it to the taskbar):
@@ -34,7 +34,7 @@ import urllib.request
 import webbrowser
 import zipfile
 
-VERSION = "1.3.5"
+VERSION = "1.4.0"
 APP_NAME = "Notebook Launcher"
 APP_KEY = "NotebookLauncher"
 APP_ID = "Yeep.NotebookLauncher"     # same as the exe / Start-menu shortcut
@@ -939,6 +939,7 @@ def tag_window(hwnd):
 # SPLASH_DELAY, and closes when stop_splash() is called or this process ends (its stdin closes).
 SPLASH_ARG = "--launcher-splash"
 SPLASH_TEXT = "正在啟動 Jupyter Notebook…"
+SMALL_TEXT = "#505050"           # grey small print; at least 4.5:1 on a window background (tests/test_gui.py)
 SPLASH_DELAY = 0.5                  # seconds before the window appears
 SPLASH_LIFETIME = SERVER_START_TIMEOUT + 30
 _splash = None
@@ -1016,7 +1017,7 @@ def run_splash(lifetime=SPLASH_LIFETIME):
     frame.pack(fill="both", expand=True)
     ttk.Label(frame, text=SPLASH_TEXT, font=("Segoe UI", 11)).pack(anchor="w")
     ttk.Label(frame, text="第一次開啟可能要等十幾秒，開好會換成控制視窗。",
-              foreground="#666666").pack(anchor="w", pady=(4, 10))
+              foreground=SMALL_TEXT).pack(anchor="w", pady=(4, 10))
     bar = ttk.Progressbar(frame, mode="indeterminate", length=300)
     bar.pack(fill="x")
     bar.start(15)
@@ -1075,6 +1076,28 @@ def put_cursor_at_end_on_click(root):
     for cls in ("Entry", "TEntry", "TCombobox", "Spinbox", "TSpinbox"):
         root.bind_class(cls, "<FocusIn>", entry_end, add="+")
     root.bind_class("Text", "<FocusIn>", text_end, add="+")
+
+
+def enter_presses_buttons(root):
+    """Keyboard only: Tab to a button or check box, then Enter works like the space bar
+    (Tk itself only knows the space bar)."""
+    def press(event):
+        event.widget.event_generate("<space>")
+        return "break"
+    for cls in ("TButton", "TCheckbutton"):
+        for key in ("<Return>", "<KP_Enter>"):
+            root.bind_class(cls, key, press)
+
+
+def scroll_to(canvas, body, widget, margin=8):
+    """Tab reached a widget outside the visible part of a scrolling window: bring it into view."""
+    top = widget.winfo_rooty() - body.winfo_rooty()
+    total, view = max(1, body.winfo_height()), canvas.winfo_height()
+    first = canvas.canvasy(0)
+    if top - margin < first:
+        canvas.yview_moveto(max(0, top - margin) / total)
+    elif top + widget.winfo_height() + margin > first + view:
+        canvas.yview_moveto((top + widget.winfo_height() + margin - view) / total)
 
 
 def run_in_background(root, work, done, poll_ms=100):
@@ -1154,6 +1177,7 @@ def run_control_window(initial_file=None, open_first=False):
     except Exception:
         pass
     put_cursor_at_end_on_click(root)
+    enter_presses_buttons(root)
 
     def callback_error(exc_type, exc, tb):
         exc.__traceback__ = tb
@@ -1213,7 +1237,7 @@ def run_control_window(initial_file=None, open_first=False):
     tip = ("提示：在 Dock 的圖示按右鍵 →「選項」→「保留在 Dock 中」，之後一鍵開啟。" if IS_MAC else
            "提示：在工作列的圖示按右鍵 →「釘選到工作列」，之後一鍵開啟。")
     ttk.Label(frame, text=tip,
-              foreground="#666666").pack(anchor="w", pady=(12, 0))
+              foreground=SMALL_TEXT).pack(anchor="w", pady=(12, 0))
 
     status_check = {"running": False}
 
@@ -1343,6 +1367,8 @@ def run_settings_window(parent=None, on_ready=None):
         pass
     if parent is None:
         put_cursor_at_end_on_click(root)
+        enter_presses_buttons(root)
+    root.bind("<Escape>", lambda _e: root.destroy())
 
     if parent is None:
         def callback_error(exc_type, exc, tb):
@@ -1380,6 +1406,11 @@ def run_settings_window(parent=None, on_ready=None):
             canvas.yview_scroll(step, "units")
     for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
         root.bind(sequence, wheel, add="+")
+
+    def follow_focus(event):
+        if isinstance(event.widget, tk.Misc) and str(event.widget).startswith(str(body) + "."):
+            scroll_to(canvas, body, event.widget)
+    root.bind("<FocusIn>", follow_focus, add="+")
 
     def section(title):
         frame = ttk.LabelFrame(body, text=title)
